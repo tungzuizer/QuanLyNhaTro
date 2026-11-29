@@ -2795,7 +2795,7 @@ function renderInvoiceDocument(data, note, options = {}) {
   if (actualTrash > 0) {
     tbody.innerHTML += `
       <tr>
-        <td><i class="bi bi-trash"></i> Tiền rác</td>
+        <td><i class="bi bi-trash"></i> Tiền dịch vụ</td>
         <td><small>${summary.memberCount || 0} người × ${formatVND(summary.trashPrice || 10000)}/người/tháng</small></td>
         <td class="text-right">${formatVND(actualTrash)}</td>
       </tr>
