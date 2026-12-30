@@ -860,6 +860,14 @@
               <button type="submit" class="btn btn-primary" style="margin-top: 8px;">Lưu cài đặt</button>
             </form>
 
+            <!-- Thiết bị được phép truy cập -->
+            <hr style="margin: 28px 0; border-color: var(--border-color);">
+            <div>
+              <h4 style="margin-bottom:6px; font-size:14px;"><i class="bi bi-shield-lock"></i> Thiết bị được phép truy cập</h4>
+              <p class="help-text" style="margin-bottom:16px;">Thiết bị mới phải nhập mã gửi tới các email nhận thông báo ở trên. Thu hồi là thiết bị đó bị đăng xuất ngay.</p>
+              <div id="device-list"></div>
+            </div>
+
             <!-- Khối thông báo đẩy -->
             <hr style="margin: 28px 0; border-color: var(--border-color);">
             <div>
@@ -1232,6 +1240,11 @@
         <div class="form-group">
           <input type="password" id="login-password" class="form-control" placeholder="Nhập mật khẩu..." required
             autofocus style="text-align: center; font-size: 18px; letter-spacing: 2px;">
+          <div id="login-code-group" style="display: none;">
+            <p id="login-code-hint" style="font-size: 13px; margin-bottom: 10px;"></p>
+            <input type="text" id="login-code" class="form-control" placeholder="Mã 6 số" inputmode="numeric" maxlength="6"
+              autocomplete="one-time-code" style="text-align: center; font-size: 22px; letter-spacing: 6px;">
+          </div>
           <div id="login-error" class="login-error-msg"
             style="color: var(--danger); font-size: 13px; margin-top: 8px; display: none; font-weight: 500;">Mật khẩu
             không chính xác!</div>
@@ -1331,6 +1344,7 @@
   <!-- Mã QR chuyển khoản trên hóa đơn (integrity: trình duyệt từ chối nếu file trên CDN bị thay đổi) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" integrity="sha512-ZDSPMa/JM1D+7kdg2x3BsruQ6T/JpJo3jWDWkCZsP+5yVyp1KfESqLI+7RqB5k24F7p2cV7i2YHh/890y6P6Sw==" crossorigin="anonymous"></script>
   <script src="js/vietqr.js"></script>
+  <script src="js/devices.js"></script>
   <script src="js/app.js"></script>
 </body>
 

@@ -99,6 +99,18 @@ async function initDatabase() {
       );
     `);
 
+    // Thiết bị được phép truy cập (chỉ lưu mã băm của cookie). Thời gian là mili giây
+    await execQuery(`
+      CREATE TABLE IF NOT EXISTS login_devices (
+        id SERIAL PRIMARY KEY,
+        token_hash TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        ip TEXT,
+        created_at BIGINT NOT NULL,
+        last_seen BIGINT NOT NULL
+      );
+    `);
+
     // Migrations
     try {
       await execQuery(`ALTER TABLE rent_payments ADD COLUMN IF NOT EXISTS water_amount REAL NOT NULL DEFAULT 0`);

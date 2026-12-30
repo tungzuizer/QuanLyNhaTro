@@ -24,27 +24,53 @@ async function checkAuthentication() {
   const passwordInput = document.getElementById('login-password');
   const errorMsg = document.getElementById('login-error');
 
+  const codeInput = document.getElementById('login-code');
+  const codeGroup = document.getElementById('login-code-group');
+  let challenge = null; // khác null: mật khẩu đã đúng, đang chờ mã gửi qua email
+
+  const setStep = (newChallenge, sentTo = '') => {
+    challenge = newChallenge;
+    passwordInput.value = '';
+    codeInput.value = '';
+    passwordInput.style.display = challenge ? 'none' : '';
+    passwordInput.required = !challenge;
+    codeGroup.style.display = challenge ? '' : 'none';
+    document.getElementById('login-code-hint').textContent = `Thiết bị mới. Nhập mã 6 số đã gửi tới ${sentTo}`;
+    (challenge ? codeInput : passwordInput).focus();
+  };
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const submitBtn = form.querySelector('button[type="submit"]');
     errorMsg.style.display = 'none';
+    submitBtn.disabled = true;
     try {
-      const res = await fetch(`${API_BASE}/api/login`, {
+      const res = await fetch(`${API_BASE}/api/login${challenge ? '/verify' : ''}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput.value })
+        body: JSON.stringify(challenge ? { challenge, code: codeInput.value } : { password: passwordInput.value })
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
+        // 410: mã hết hạn hoặc sai quá nhiều lần -> quay lại bước mật khẩu
+        if (res.status === 410) setStep(null);
         throw new Error(data.error || `Lỗi hệ thống (${res.status})`);
+      }
+      if (data.needCode) {
+        setStep(data.challenge, data.sentTo);
+        return;
       }
     } catch (err) {
       errorMsg.textContent = err instanceof TypeError ? 'Không kết nối được tới máy chủ!' : err.message;
       errorMsg.style.display = 'block';
-      passwordInput.value = '';
-      passwordInput.focus();
+      const input = challenge ? codeInput : passwordInput;
+      input.value = '';
+      input.focus();
       return;
+    } finally {
+      submitBtn.disabled = false;
     }
-    passwordInput.value = '';
+    setStep(null);
     localStorage.setItem('isAuthenticated', 'true');
     overlay.style.display = 'none';
     startAppOnce();
@@ -311,6 +337,7 @@ function switchTab(tabId) {
     initInvoiceTab();
   } else if (tabId === 'settings') {
     updateNotifPermissionUI();
+    loadDevices();
   }
 }
 
@@ -556,7 +583,7 @@ async function fetchAPI(endpoint, options = {}) {
     }
     return data;
   } catch (err) {
-    showToast(err.message, 'error');
+    showToast(escapeHtml(err.message), 'error');
     throw err;
   }
 }
@@ -612,6 +639,9 @@ function showConfirm(message) {
 }
 
 // Định dạng tiền tệ VND
+// Dữ liệu người dùng nhập phải qua hàm này trước khi ghép vào innerHTML, tránh bị chèn mã độc
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
 function formatVND(amount) {
   if (amount === undefined || amount === null) return '0đ';
   return amount.toLocaleString('vi-VN') + 'đ';
@@ -693,7 +723,7 @@ async function loadSettings() {
 
     // Load email receiver info
     const emailReceiver = document.getElementById('setting-email-receiver');
-    if (emailReceiver) emailReceiver.value = settings.email_receiver || 'tunghb2007@gmail.com, duonghb2007@gmail.com, ahsinhhoc@gmail.com';
+    if (emailReceiver) emailReceiver.value = settings.email_receiver || '';
 
     // Update cron URL display
     const cronSpan = document.getElementById('cron-webhook-url');
@@ -769,7 +799,7 @@ async function handleSettingsSubmit(e) {
     // Cập nhật lại thông báo theo ngày thu mới
     loadNotifications();
   } catch (err) {
-    showToast('Lỗi khi lưu cài đặt: ' + (err.message || err), 'error');
+    showToast('Lỗi khi lưu cài đặt: ' + escapeHtml(err.message || err), 'error');
     console.error(err);
   }
 }
@@ -832,7 +862,7 @@ function renderRoomsGrid(rooms) {
     const priceLabel = room.rent_price > 0 ? formatVND(room.rent_price) : 'Chưa đặt giá';
 
     card.innerHTML = `
-      <div class="room-code">${room.room_code}</div>
+      <div class="room-code">${escapeHtml(room.room_code)}</div>
       <div class="room-status">${statusText}</div>
       <div class="room-price">${priceLabel}</div>
       <div class="room-members">${room.member_count > 0 ? `<i class="bi bi-people"></i> ${room.member_count} người` : 'Trống'}</div>
@@ -931,7 +961,7 @@ function renderRoomPaymentHistory(paymentHistory) {
     const residenceAmt = p.residence_amount || 0;
     tr.innerHTML = `
       <td><strong>Tháng ${p.month}/${p.year}</strong></td>
-      <td>${p.tenant_name || '<span class="text-muted">Không rõ</span>'}</td>
+      <td>${escapeHtml(p.tenant_name) || '<span class="text-muted">Không rõ</span>'}</td>
       <td>${formatVND(p.rent_amount)}</td>
       <td>${formatVND(p.electricity_amount)}</td>
       <td>${waterAmt > 0 ? formatVND(waterAmt) : '<span class="text-muted">0đ</span>'}</td>
@@ -996,7 +1026,7 @@ function renderTenantsList(tenants) {
     if (tenant.notes) {
       const notesEl = card.querySelector('.tenant-notes-label');
       notesEl.textContent = ``;
-      notesEl.innerHTML = `<i class="bi bi-journal-text"></i> ${tenant.notes}`;
+      notesEl.innerHTML = `<i class="bi bi-journal-text"></i> ${escapeHtml(tenant.notes)}`;
       notesEl.style.display = 'block';
     }
 
@@ -1490,7 +1520,7 @@ function renderPaymentsTable(data) {
       card.innerHTML = `
         <div class="pay-card-header">
           <div class="pay-card-code-wrap">
-            <span class="pay-card-code">${row.room_code}</span>
+            <span class="pay-card-code">${escapeHtml(row.room_code)}</span>
             <span class="pay-card-zone-tag">Khu ${row.zone}</span>
           </div>
           <span class="pay-card-status-pill ${isPaid ? 'paid' : 'unpaid'}">
@@ -1499,8 +1529,8 @@ function renderPaymentsTable(data) {
         </div>
 
         <div class="pay-card-tenant-row">
-          <div class="pay-card-tenant-name" title="${tenantNames}">
-            <i class="bi bi-person"></i> ${tenantNames}
+          <div class="pay-card-tenant-name" title="${escapeHtml(tenantNames)}">
+            <i class="bi bi-person"></i> ${escapeHtml(tenantNames)}
           </div>
           <div class="pay-card-due-row">
             <span class="pay-card-cycle-tag"><i class="bi bi-calendar-check"></i> Đợt ${row.billing_day || 30}</span>
@@ -1877,7 +1907,7 @@ function renderBulkTable(data, month, year) {
     tr.innerHTML = `
       <td class="bulk-td-room">
         <div class="bulk-room-meta">
-          <span class="bulk-room-code">${room.room_code}</span>
+          <span class="bulk-room-code">${escapeHtml(room.room_code)}</span>
           <span class="bulk-badge-pill">Khu ${room.zone}</span>
           ${billingBadge}
           <span class="bulk-status-mobile-holder">${statusBadge}</span>
@@ -1917,7 +1947,7 @@ function renderBulkTable(data, month, year) {
               placeholder="${isVacant ? 'Trống' : 'Nhập số mới'}"
               ${isVacant ? 'disabled style="opacity:0.4;"' : ''}
             >
-            ${!isVacant ? `<button type="button" class="btn-bulk-cam" data-room-id="${room.id}" data-room-code="${room.room_code}" title="Chụp ảnh công tơ bằng AI"><i class="bi bi-camera"></i></button>` : ''}
+            ${!isVacant ? `<button type="button" class="btn-bulk-cam" data-room-id="${room.id}" data-room-code="${escapeHtml(room.room_code)}" title="Chụp ảnh công tơ bằng AI"><i class="bi bi-camera"></i></button>` : ''}
           </div>
         </div>
       </td>
@@ -2737,8 +2767,8 @@ function renderInvoiceDocument(data, note, options = {}) {
       const div = document.createElement('div');
       div.className = 'inv-tenant-row';
       div.innerHTML = `
-        <span class="inv-tenant-name">${t.full_name}</span>
-        ${t.phone ? `<span class="inv-tenant-phone"><i class="bi bi-telephone"></i> ${t.phone}</span>` : ''}
+        <span class="inv-tenant-name">${escapeHtml(t.full_name)}</span>
+        ${t.phone ? `<span class="inv-tenant-phone"><i class="bi bi-telephone"></i> ${escapeHtml(t.phone)}</span>` : ''}
       `;
       tenantsList.appendChild(div);
     });
@@ -2937,9 +2967,9 @@ function renderInvoiceBankBox(bank, transfer) {
   }
 
   document.getElementById('inv-bank-details').innerHTML = `
-    ${bank.name ? `<div class="inv-bank-row"><span>Ngân hàng</span><strong>${bank.name}</strong></div>` : ''}
-    ${bank.owner ? `<div class="inv-bank-row"><span>Chủ TK</span><strong>${bank.owner}</strong></div>` : ''}
-    ${bank.account ? `<div class="inv-bank-account-highlight">${bank.account}</div>` : ''}
+    ${bank.name ? `<div class="inv-bank-row"><span>Ngân hàng</span><strong>${escapeHtml(bank.name)}</strong></div>` : ''}
+    ${bank.owner ? `<div class="inv-bank-row"><span>Chủ TK</span><strong>${escapeHtml(bank.owner)}</strong></div>` : ''}
+    ${bank.account ? `<div class="inv-bank-account-highlight">${escapeHtml(bank.account)}</div>` : ''}
   `;
   box.style.display = 'block';
 
@@ -2947,7 +2977,7 @@ function renderInvoiceBankBox(bank, transfer) {
 
   const qr = buildVietQR({ bankName: bank.name, account: bank.account, amount: transfer.amount, info: transfer.info });
   if (qr.error || typeof qrcode === 'undefined') {
-    showToast(`Chưa tạo được mã QR: ${qr.error || 'không tải được thư viện QR'}. Kiểm tra lại thông tin ngân hàng trong Cài đặt.`, 'error');
+    showToast(`Chưa tạo được mã QR: ${escapeHtml(qr.error) || 'không tải được thư viện QR'}. Kiểm tra lại thông tin ngân hàng trong Cài đặt.`, 'error');
     return;
   }
 
@@ -3010,8 +3040,8 @@ function renderDepositInvoice(room, tenants, settings, depositAmount, depositNot
       const div = document.createElement('div');
       div.className = 'inv-tenant-row';
       div.innerHTML = `
-        <span class="inv-tenant-name">${t.full_name}</span>
-        ${t.phone ? `<span class="inv-tenant-phone"><i class="bi bi-telephone"></i> ${t.phone}</span>` : ''}
+        <span class="inv-tenant-name">${escapeHtml(t.full_name)}</span>
+        ${t.phone ? `<span class="inv-tenant-phone"><i class="bi bi-telephone"></i> ${escapeHtml(t.phone)}</span>` : ''}
       `;
       tenantsList.appendChild(div);
     });
@@ -3524,12 +3554,12 @@ function renderNotifications() {
     return `
         <div class="notif-item" onclick="goToPaymentRoom('${p.room_id}')" style="display: flex; flex-direction: column; gap: 6px; padding: 12px 16px; border-bottom: 1px solid var(--border-color); cursor: pointer; transition: background 0.2s;">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span style="font-weight: 700; color: var(--neutral-dark); font-size: 14px;"><i class="bi bi-door-open"></i> Phòng ${roomCode}</span>
+            <span style="font-weight: 700; color: var(--neutral-dark); font-size: 14px;"><i class="bi bi-door-open"></i> Phòng ${escapeHtml(roomCode)}</span>
             <span style="font-size: 11px; font-weight: 600; color: ${statusColor};">${statusText}</span>
           </div>
           <div style="font-size: 13px; color: var(--neutral-dark); display: flex; align-items: center; gap: 6px;">
             <span style="color: var(--neutral-gray); font-size: 12px;"><i class="bi bi-person"></i></span>
-            <strong>${tenantName}</strong>
+            <strong>${escapeHtml(tenantName)}</strong>
           </div>
           <div style="font-size: 13px; color: var(--danger); font-weight: 700; display: flex; align-items: center; gap: 6px; background: #fff5f5; padding: 4px 8px; border-radius: 6px; border: 1px solid #fed7d7; width: fit-content;">
             <span><i class="bi bi-cash-stack"></i> Số tiền:</span>
@@ -3721,7 +3751,7 @@ async function testEmailNotification() {
     }
     showToast(data.message, 'success');
   } catch (err) {
-    showToast(err.message || 'Lỗi khi gửi email test', 'error');
+    showToast(escapeHtml(err.message) || 'Lỗi khi gửi email test', 'error');
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -3752,7 +3782,7 @@ async function sendReportNow() {
     }
     showToast(data.message, 'success');
   } catch (err) {
-    showToast(err.message || 'Lỗi khi gửi báo cáo', 'error');
+    showToast(escapeHtml(err.message) || 'Lỗi khi gửi báo cáo', 'error');
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -3899,7 +3929,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!text) return 'Trợ lý không có phản hồi.';
     
     // Convert MarkdownV2 escapes: e.g. \- \. \! to normal
-    let formatted = text.replace(/\\([_\*\[\]\(\)~`>#\+\-=\|{}\.!\\])/g, '$1');
+    let formatted = escapeHtml(text.replace(/\\([_\*\[\]\(\)~`>#\+\-=\|{}\.!\\])/g, '$1'));
 
     // Convert *bold* to <strong>
     formatted = formatted.replace(/\*([^*]+)\*/g, '<strong>$1</strong>');
@@ -4310,7 +4340,7 @@ async function sendOcrRequest(base64Image) {
     renderOcrResult(data);
   } catch (err) {
     console.error('OCR Error:', err);
-    showToast(err.message || 'Không thể nhận diện ảnh', 'error');
+    showToast(escapeHtml(err.message) || 'Không thể nhận diện ảnh', 'error');
 
     // Mở lại các nút điều khiển để chụp lại
     if (actionsConfirm) actionsConfirm.style.display = 'flex';

@@ -15,14 +15,30 @@ const path = require('path');
 const nodemailer = require('nodemailer');
 const db = require('./database');
 const assistant = require('./assistant');
-const auth = require('./auth');
+const createAuth = require('./auth');
 const { pickOldReading, getOldReading } = require('./electricity');
+
+// Các cài đặt bí mật chỉ dùng trong server, không bao giờ gửi xuống trình duyệt
+const SECRET_SETTINGS = ['email_pass', 'email_webhook_url', 'telegram_bot_token', 'telegram_admin_chat_id', 'ai_ocr_tunnel_url'];
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Render đứng trước app 1 lớp proxy: cần để biết IP thật và kết nối là HTTPS
 app.set('trust proxy', 1);
+
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY', // không cho website khác nhúng trang này để lừa bấm
+    'Referrer-Policy': 'same-origin',
+    'Strict-Transport-Security': 'max-age=31536000'
+  });
+  if (req.path.startsWith('/api')) res.set('Cache-Control', 'no-store');
+  next();
+});
 
 // Không bật CORS: giao diện chạy cùng domain với API, website khác không được đọc dữ liệu
 app.use(express.static(path.join(__dirname, 'public')));
@@ -32,7 +48,9 @@ app.get('/api/ping', (req, res) => {
   res.status(200).send('pong');
 });
 
+const auth = createAuth({ db, sendCode: sendLoginCode });
 app.post('/api/login', express.json({ limit: '1kb' }), auth.login);
+app.post('/api/login/verify', express.json({ limit: '1kb' }), auth.verify);
 
 // Mọi route /api/* khai báo từ đây trở xuống đều phải đăng nhập
 app.use('/api', auth.requireAuth);
@@ -43,6 +61,10 @@ app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 app.get('/api/session', (req, res) => {
   res.json({ ok: true });
 });
+
+// Thiết bị được phép truy cập
+app.get('/api/devices', auth.listDevices);
+app.delete('/api/devices/:id', auth.removeDevice);
 
 app.get('/api/diag', async (req, res) => {
   const net = require('net');
@@ -1024,7 +1046,7 @@ app.get('/api/settings', async (req, res) => {
   try {
     const list = await db.prepare('SELECT * FROM settings').all();
     const obj = {};
-    list.forEach(s => { obj[s.key] = s.value; });
+    list.forEach(s => { if (!SECRET_SETTINGS.includes(s.key)) obj[s.key] = s.value; });
     res.json(obj);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1202,9 +1224,9 @@ function formatVND(amount) {
   return new Intl.NumberFormat('vi-VN').format(Math.round(amount || 0)) + ' đ';
 }
 
-const DEFAULT_EMAIL_SENDER = process.env.EMAIL_SENDER || 'nhatroliso@gmail.com';
+const DEFAULT_EMAIL_SENDER = process.env.EMAIL_SENDER || '';
 const DEFAULT_EMAIL_PASS = process.env.EMAIL_PASS || ''; // chỉ cần khi gửi qua SMTP, Webhook không dùng
-const DEFAULT_EMAIL_RECEIVER = process.env.EMAIL_RECEIVER || 'tunghb2007@gmail.com, duonghb2007@gmail.com, ahsinhhoc@gmail.com';
+const DEFAULT_EMAIL_RECEIVER = process.env.EMAIL_RECEIVER || '';
 const DEFAULT_EMAIL_WEBHOOK_URL = process.env.EMAIL_WEBHOOK_URL || ''; // link bí mật: ai có link đều gửi được email
 
 function parseEmailRecipients(receiverInput) {
@@ -1323,6 +1345,38 @@ async function sendEmailWithTransporter(sender, pass, mailOptions, webhookUrl = 
   }
 
   throw lastErr;
+}
+
+// Gửi mã xác nhận thiết bị mới tới các email nhận thông báo trong Cài đặt
+async function sendLoginCode({ code, device, ip }) {
+  const settingsMap = {};
+  (await db.prepare('SELECT key, value FROM settings').all()).forEach(s => { settingsMap[s.key] = s.value; });
+  const sender = String(settingsMap.email_sender || DEFAULT_EMAIL_SENDER).trim();
+  const recipients = parseEmailRecipients(settingsMap.email_receiver || DEFAULT_EMAIL_RECEIVER || sender);
+  if (recipients.length === 0) throw new Error('Chưa có email nhận thông báo');
+
+  const time = new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+  const html = `
+    <div style="font-family: Arial, sans-serif; padding: 20px; color: #333; max-width: 500px; margin: auto; border: 1px solid #e2e8f0; border-radius: 8px;">
+      <h2 style="color: #2563eb; margin-top: 0;">Có thiết bị mới muốn đăng nhập</h2>
+      <p>Thiết bị này đã nhập <b>đúng mật khẩu</b>. Nếu là bạn hoặc người bạn cho phép, hãy nhập mã sau:</p>
+      <p style="font-size: 32px; font-weight: bold; letter-spacing: 8px; text-align: center; margin: 20px 0;">${code}</p>
+      <p style="font-size: 13px; color: #64748b;">Mã có hiệu lực 10 phút.</p>
+      <div style="background: #f8fafc; padding: 12px; border-radius: 6px; font-size: 13px;">
+        <b>Thiết bị:</b> ${escapeHtml(device)}<br/><b>Địa chỉ IP:</b> ${escapeHtml(ip)}<br/><b>Thời gian:</b> ${time}
+      </div>
+      <p style="color: #dc2626;"><b>Không phải người của bạn?</b> Đừng đưa mã cho ai và đổi APP_PASSWORD trên Render ngay, vì mật khẩu đã bị lộ.</p>
+    </div>`;
+
+  const results = await Promise.allSettled(recipients.map(to => sendEmailWithTransporter(sender, settingsMap.email_pass, {
+    from: `"Nhà Trọ LISO" <${sender}>`,
+    to,
+    subject: '[Nhà Trọ LISO] Mã xác nhận thiết bị mới',
+    html
+  }, settingsMap.email_webhook_url)));
+  const sent = recipients.filter((_, i) => results[i].status === 'fulfilled');
+  if (sent.length === 0) throw results[0].reason;
+  return sent;
 }
 
 async function getDailyReportData(settingsMap, vnDate) {
@@ -1564,8 +1618,8 @@ function generateDailyEmailHTML(data) {
         <tbody>
           ${overdueRooms.map((r, idx) => `
             <tr style="border-bottom: 1px solid #fed7d7; background: ${idx % 2 === 0 ? '#ffffff' : '#fffaf0'};">
-              <td style="padding: 10px; font-weight: bold; color: #9b2c2c;">${r.room_code}</td>
-              <td style="padding: 10px;">${r.tenant_names || 'Chưa cập nhật'} <br/><span style="color: #718096; font-size: 12px;">${r.tenant_phones || ''}</span></td>
+              <td style="padding: 10px; font-weight: bold; color: #9b2c2c;">${escapeHtml(r.room_code)}</td>
+              <td style="padding: 10px;">${escapeHtml(r.tenant_names || 'Chưa cập nhật')} <br/><span style="color: #718096; font-size: 12px;">${escapeHtml(r.tenant_phones || '')}</span></td>
               <td style="padding: 10px;">Ngày ${r.final_due_day}</td>
               <td style="padding: 10px;"><span style="background: #e53e3e; color: #ffffff; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: bold;">Trễ ${Math.abs(r.days_until_due)} ngày</span></td>
               <td style="padding: 10px; text-align: right; font-weight: bold; color: #c53030;">${formatVND(r.total_amount)}</td>
@@ -1594,8 +1648,8 @@ function generateDailyEmailHTML(data) {
         <tbody>
           ${dueTodayRooms.map((r, idx) => `
             <tr style="border-bottom: 1px solid #feebc8; background: ${idx % 2 === 0 ? '#ffffff' : '#fffaf0'};">
-              <td style="padding: 10px; font-weight: bold; color: #c05621;">${r.room_code}</td>
-              <td style="padding: 10px;">${r.tenant_names || 'Chưa cập nhật'} <br/><span style="color: #718096; font-size: 12px;">${r.tenant_phones || ''}</span></td>
+              <td style="padding: 10px; font-weight: bold; color: #c05621;">${escapeHtml(r.room_code)}</td>
+              <td style="padding: 10px;">${escapeHtml(r.tenant_names || 'Chưa cập nhật')} <br/><span style="color: #718096; font-size: 12px;">${escapeHtml(r.tenant_phones || '')}</span></td>
               <td style="padding: 10px;">Hôm nay (Ngày ${r.final_due_day})</td>
               <td style="padding: 10px; text-align: right; font-weight: bold; color: #dd6b20;">${formatVND(r.total_amount)}</td>
             </tr>
@@ -1623,8 +1677,8 @@ function generateDailyEmailHTML(data) {
         <tbody>
           ${upcomingRooms.map((r, idx) => `
             <tr style="border-bottom: 1px solid #bee3f8; background: ${idx % 2 === 0 ? '#ffffff' : '#f7fafc'};">
-              <td style="padding: 10px; font-weight: bold; color: #2b6cb0;">${r.room_code}</td>
-              <td style="padding: 10px;">${r.tenant_names || 'Chưa cập nhật'}</td>
+              <td style="padding: 10px; font-weight: bold; color: #2b6cb0;">${escapeHtml(r.room_code)}</td>
+              <td style="padding: 10px;">${escapeHtml(r.tenant_names || 'Chưa cập nhật')}</td>
               <td style="padding: 10px;">Ngày ${r.final_due_day} (Còn ${r.days_until_due} ngày)</td>
               <td style="padding: 10px; text-align: right; font-weight: bold; color: #2b6cb0;">${formatVND(r.total_amount)}</td>
             </tr>
@@ -1708,8 +1762,8 @@ function generateDailyEmailHTML(data) {
                     const svc = r.elec_amount + r.water_amount + r.trash_amount + r.residence_amount + r.deposit_amount;
                     return `
                       <tr style="border-bottom: 1px solid #f1f5f9; background: ${idx % 2 === 0 ? '#ffffff' : '#fafafa'};">
-                        <td style="padding: 8px; font-weight: bold; color: #0f172a;">${r.room_code}</td>
-                        <td style="padding: 8px;">${r.tenant_names || 'Chưa cập nhật'}</td>
+                        <td style="padding: 8px; font-weight: bold; color: #0f172a;">${escapeHtml(r.room_code)}</td>
+                        <td style="padding: 8px;">${escapeHtml(r.tenant_names || 'Chưa cập nhật')}</td>
                         <td style="padding: 8px;">Ngày ${r.final_due_day}</td>
                         <td style="padding: 8px; text-align: right;">${formatVND(r.rent_amount)}</td>
                         <td style="padding: 8px; text-align: right;">${formatVND(svc)}</td>
@@ -1957,7 +2011,7 @@ app.get('/api/invoice', async (req, res) => {
 
     const settingsList = await db.prepare('SELECT * FROM settings').all();
     const settings = {};
-    settingsList.forEach(s => { settings[s.key] = s.value; });
+    settingsList.forEach(s => { if (!SECRET_SETTINGS.includes(s.key)) settings[s.key] = s.value; });
 
     // Xác định tháng đầu tiên, trả phòng
     const earliestTenant = await db.prepare('SELECT MIN(start_date) as start_date FROM tenants WHERE room_id = ?').get(room_id);
