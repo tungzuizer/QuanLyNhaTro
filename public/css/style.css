@@ -4910,6 +4910,27 @@ input[type="date"]::-webkit-date-and-time-value {
   background: #f59e0b;
 }
 
+/* Danh sách thiết bị trong Cài đặt */
+.device-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 14px;
+}
+
+.device-row .btn {
+  flex-shrink: 0;
+}
+
+.device-current {
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
 /* Mã QR chuyển khoản trên hóa đơn */
 .inv-bank-qr {
   text-align: center;
