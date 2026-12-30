@@ -7,6 +7,16 @@
 PROJECT_DIR="$HOME/QuanLyNhaTro/ocr-backend"
 RENDER_SYNC_URL="https://quanlynhatro-10ar.onrender.com/api/settings/ai-tunnel-url"
 LOG_DIR="$HOME/logs"
+
+# Secret riêng để được phép cập nhật Tunnel URL lên web, phải trùng AI_TUNNEL_SECRET trên Render.
+# Lưu trong file ~/.liso-ocr.env trên điện thoại (không đưa lên GitHub): AI_TUNNEL_SECRET="..."
+[ -f "$HOME/.liso-ocr.env" ] && . "$HOME/.liso-ocr.env"
+if [ -z "$AI_TUNNEL_SECRET" ]; then
+    echo "⚠️ Chưa đặt AI_TUNNEL_SECRET trong ~/.liso-ocr.env: web sẽ từ chối cập nhật Tunnel URL."
+fi
+if [ -z "$OMNIROUTE_API_KEY" ]; then
+    echo "⚠️ Chưa đặt OMNIROUTE_API_KEY trong ~/.liso-ocr.env: OmniRoute có thể từ chối đọc ảnh."
+fi
 mkdir -p "$LOG_DIR"
 
 echo "========================================================"
@@ -30,7 +40,7 @@ fi
 
 # 3. Khởi động Python FastAPI OCR Backend (port 8000)
 cd "$PROJECT_DIR" || exit 1
-export OMNIROUTE_API_KEY="sk-5f238e76072d7926-f6ac33-f145b936"
+export OMNIROUTE_API_KEY  # lấy từ ~/.liso-ocr.env
 export OMNIROUTE_MODEL="antigravity/gemini-3.7-flash-high"
 export OMNIROUTE_FALLBACK_MODEL="antigravity/claude-sonnet-4-6"
 
@@ -76,6 +86,7 @@ if [ -n "$TUNNEL_URL" ]; then
     echo "📡 Đang đồng bộ URL lên Web Quản Lý Nhà Trọ (Render)..."
     SYNC_RESP=$(curl -s -X POST "$RENDER_SYNC_URL" \
         -H "Content-Type: application/json" \
+        -H "X-Tunnel-Secret: $AI_TUNNEL_SECRET" \
         -d "{\"url\": \"$TUNNEL_URL\"}")
 
     echo "📩 Kết quả đồng bộ: $SYNC_RESP"
@@ -106,6 +117,7 @@ while true; do
             echo "🔄 Cập nhật Tunnel URL mới: $TUNNEL_URL"
             curl -s -X POST "$RENDER_SYNC_URL" \
                 -H "Content-Type: application/json" \
+                -H "X-Tunnel-Secret: $AI_TUNNEL_SECRET" \
                 -d "{\"url\": \"$TUNNEL_URL\"}" > /dev/null
         fi
     fi

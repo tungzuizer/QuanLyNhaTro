@@ -19,7 +19,7 @@ logger = logging.getLogger("meter-ocr")
 
 # Cấu hình OmniRoute Gateway
 OMNIROUTE_URL = os.getenv("OMNIROUTE_URL", "http://127.0.0.1:20128/v1/chat/completions")
-OMNIROUTE_API_KEY = os.getenv("OMNIROUTE_API_KEY", "sk-5f238e76072d7926-f6ac33-f145b936")
+OMNIROUTE_API_KEY = os.getenv("OMNIROUTE_API_KEY", "")  # đặt trong ~/.liso-ocr.env trên điện thoại
 PRIMARY_MODEL = os.getenv("OMNIROUTE_MODEL", "antigravity/gemini-3.7-flash-high")
 FALLBACK_MODEL = os.getenv("OMNIROUTE_FALLBACK_MODEL", "antigravity/claude-sonnet-4-6")
 

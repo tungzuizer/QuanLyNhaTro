@@ -1,6 +1,9 @@
 const { neon } = require('@neondatabase/serverless');
 
-const connectionString = process.env.DATABASE_URL || 'postgresql://neondb_owner:npg_dnlszBw4T2HV@ep-jolly-mode-atgnmc0h-pooler.c-9.us-east-1.aws.neon.tech/neondb?sslmode=require';
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) {
+  throw new Error('Thiếu biến môi trường DATABASE_URL (chuỗi kết nối PostgreSQL Neon).');
+}
 
 const sql = neon(connectionString, { fullResults: true });
 
@@ -134,7 +137,8 @@ class DatabaseStatement {
           continue;
         }
         const val = parseInt(row[key], 10);
-        if (!isNaN(val)) row[key] = val;
+        // Số quá dài (VD: số tài khoản từ 17 chữ số) giữ nguyên dạng chuỗi, đổi sang số sẽ bị làm tròn sai
+        if (Number.isSafeInteger(val)) row[key] = val;
       } else if (typeof row[key] === 'string' && /^\d+\.\d+$/.test(row[key])) {
         const val = parseFloat(row[key]);
         if (!isNaN(val)) row[key] = val;

@@ -19,7 +19,10 @@
  */
 
 const { Pool } = require('pg');
-const connectionString = process.env.DATABASE_URL || 'postgresql://neondb_owner:npg_dnlszBw4T2HV@ep-jolly-mode-atgnmc0h-pooler.c-9.us-east-1.aws.neon.tech/neondb?sslmode=require';
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) {
+  throw new Error('Thiếu biến môi trường DATABASE_URL (chuỗi kết nối PostgreSQL Neon).');
+}
 
 const pool = new Pool({
   connectionString,

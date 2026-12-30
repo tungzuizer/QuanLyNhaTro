@@ -14,9 +14,8 @@
   "dependencies": {
     "@neondatabase/serverless": "^1.2.0",
     "better-sqlite3": "^12.11.1",
-    "cors": "^2.8.6",
     "express": "^5.2.1",
-    "nodemailer": "^9.0.1",
+    "nodemailer": "^11.4.1",
     "pg": "^8.21.0"
   },
   "devDependencies": {

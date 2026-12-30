@@ -21,7 +21,8 @@
   <link rel="stylesheet" href="css/style.css">
 </head>
 
-<body>
+<!-- Tạm ẩn chế độ AI đọc công tơ. Muốn bật lại: xóa class "ai-off" ở thẻ body -->
+<body class="ai-off">
   <!-- App Container -->
   <div class="app-container">
 
@@ -756,6 +757,7 @@
                     <div class="inv-bank-info" id="inv-bank-info-box">
                       <h4><i class="bi bi-bank"></i> Thông tin chuyển khoản</h4>
                       <div id="inv-bank-details"></div>
+                      <div id="inv-bank-qr" class="inv-bank-qr"></div>
                     </div>
                     <div class="inv-note-box" id="inv-note-display" style="display:none;">
                       <h4><i class="bi bi-journal-text"></i> Ghi chú</h4>
@@ -1273,9 +1275,9 @@
   <canvas id="glass-canvas" class="mobile-only"></canvas>
 
   <!-- html2canvas for downloading invoice as image -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" integrity="sha512-BNaRQnYJYiPSqHHDb58B0yaPfCu+Wgds8Gp/gU33kqBtgNS4tSPHuGibyoeqMV/TJlSKda6FXzoEyYGjTe+vXA==" crossorigin="anonymous"></script>
   <!-- Three.js for WebGL Liquid Glass effect -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" integrity="sha512-dLxUelApnYxpLt6K2iomGngnHO83iUvZytA3YjDUCjT0HDOHKXnVYdf3hU4JjM8uEhxf9nD1/ey98U3t2vZ0qQ==" crossorigin="anonymous"></script>
   <!-- Floating LISO Assistant Widget -->
   <div id="liso-assistant-widget" class="assistant-widget">
     <!-- Bubble Button -->
@@ -1326,6 +1328,9 @@
   </div>
 
   <!-- App Script JS -->
+  <!-- Mã QR chuyển khoản trên hóa đơn (integrity: trình duyệt từ chối nếu file trên CDN bị thay đổi) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" integrity="sha512-ZDSPMa/JM1D+7kdg2x3BsruQ6T/JpJo3jWDWkCZsP+5yVyp1KfESqLI+7RqB5k24F7p2cV7i2YHh/890y6P6Sw==" crossorigin="anonymous"></script>
+  <script src="js/vietqr.js"></script>
   <script src="js/app.js"></script>
 </body>
 

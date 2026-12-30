@@ -4910,5 +4910,25 @@ input[type="date"]::-webkit-date-and-time-value {
   background: #f59e0b;
 }
 
+/* Mã QR chuyển khoản trên hóa đơn */
+.inv-bank-qr {
+  text-align: center;
+  font-size: 13px;
+}
+
+.inv-bank-qr img {
+  display: block;
+  width: 180px;
+  height: 180px;
+  margin: 12px auto 8px;
+  background: #ffffff;
+}
+
+/* Tạm ẩn chế độ AI (bật/tắt bằng class "ai-off" trên thẻ body) */
+.ai-off .bulk-ai-badge-wrap,
+.ai-off .btn-bulk-cam {
+  display: none !important;
+}
+
 /* End of stylesheet */
 

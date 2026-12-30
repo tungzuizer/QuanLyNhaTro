@@ -54,6 +54,13 @@
 
     ## 🚀 BƯỚC 4: KHỞI CHẠY HỆ THỐNG VÀ TỰ ĐỘNG ĐỒNG BỘ URL
 
+    Lần đầu, lưu secret để web chấp nhận link Tunnel (thay `...` bằng đúng giá trị `AI_TUNNEL_SECRET` đã đặt trên Render) và khóa API OmniRoute:
+    ```bash
+    echo 'AI_TUNNEL_SECRET="..."' > ~/.liso-ocr.env
+    echo 'OMNIROUTE_API_KEY="..."' >> ~/.liso-ocr.env
+    chmod 600 ~/.liso-ocr.env
+    ```
+
     Chạy script khởi động:
     ```bash
     chmod +x start_termux.sh

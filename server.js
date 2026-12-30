@@ -1,25 +1,47 @@
+// Chạy trên máy thì đọc biến môi trường từ file .env (nếu có); trên Render đặt trong mục Environment
+try { process.loadEnvFile(); } catch { }
+const missingEnv = ['DATABASE_URL', 'APP_PASSWORD', 'SESSION_SECRET'].filter(name => !process.env[name]);
+if (missingEnv.length > 0) {
+  console.error(`❌ Thiếu biến môi trường: ${missingEnv.join(', ')}. Server không khởi động (xem file .env.example).`);
+  process.exit(1);
+}
+
 const dns = require('dns');
 if (dns.setDefaultResultOrder) {
   dns.setDefaultResultOrder('ipv4first');
 }
 const express = require('express');
-const cors = require('cors');
 const path = require('path');
 const nodemailer = require('nodemailer');
 const db = require('./database');
 const assistant = require('./assistant');
+const auth = require('./auth');
+const { pickOldReading, getOldReading } = require('./electricity');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(cors());
-app.use(express.json({ limit: '15mb' }));
-app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+// Render đứng trước app 1 lớp proxy: cần để biết IP thật và kết nối là HTTPS
+app.set('trust proxy', 1);
+
+// Không bật CORS: giao diện chạy cùng domain với API, website khác không được đọc dữ liệu
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Route ping nhẹ để giữ server luôn thức trên Render
 app.get('/api/ping', (req, res) => {
   res.status(200).send('pong');
+});
+
+app.post('/api/login', express.json({ limit: '1kb' }), auth.login);
+
+// Mọi route /api/* khai báo từ đây trở xuống đều phải đăng nhập
+app.use('/api', auth.requireAuth);
+app.use(express.json({ limit: '15mb' }));
+app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+
+// Giao diện gọi khi mở trang để biết phiên đăng nhập còn hiệu lực không
+app.get('/api/session', (req, res) => {
+  res.json({ ok: true });
 });
 
 app.get('/api/diag', async (req, res) => {
@@ -329,7 +351,8 @@ async function syncHandoverToElectricityReading(roomId, handoverElec, startDate)
   try {
     if (handoverElec === undefined || handoverElec === null) return;
     const elecVal = parseFloat(handoverElec);
-    if (isNaN(elecVal)) return;
+    // 0 / trống nghĩa là "chưa ghi nhận số bàn giao" -> không được ghi đè số cũ đã lưu thành 0
+    if (isNaN(elecVal) || elecVal <= 0) return;
 
     let startYM = 0;
     if (startDate) {
@@ -356,6 +379,8 @@ async function syncHandoverToElectricityReading(roomId, handoverElec, startDate)
 
     if (firstReading) {
       const newReading = parseFloat(firstReading.new_reading) || 0;
+      // Số bàn giao >= số mới: bản ghi này là số chốt của khách trước (hoặc số bàn giao nhập nhầm) -> giữ nguyên
+      if (elecVal >= newReading) return;
       const unitPrice = parseFloat(firstReading.unit_price) || 3500;
       const consumption = Math.max(0, newReading - elecVal);
       const totalCost = consumption * unitPrice;
@@ -408,6 +433,8 @@ async function syncElectricityReadingToTenantHandover(roomId, year, month, oldRe
     }
 
     const readingYM = parseInt(year, 10) * 100 + parseInt(month, 10);
+    // Sửa số điện của tháng trước khi khách vào ở thì không liên quan số bàn giao của khách này
+    if (readingYM < tenantStartYM) return;
 
     // Kiểm tra xem có bản ghi điện nào sớm hơn kỳ này tính từ khi khách vào phòng không
     const earlierReading = await db.prepare(`
@@ -415,7 +442,7 @@ async function syncElectricityReadingToTenantHandover(roomId, year, month, oldRe
       WHERE room_id = ? AND (year * 100 + month) >= ? AND (year * 100 + month) < ?
     `).get(roomId, tenantStartYM || 0, readingYM);
 
-    const isFirstReadingForTenant = !earlierReading || parseInt(earlierReading.count, 10) === 0 || readingYM <= tenantStartYM;
+    const isFirstReadingForTenant = !earlierReading || parseInt(earlierReading.count, 10) === 0;
 
     if (isFirstReadingForTenant) {
       await db.prepare(`
@@ -475,7 +502,7 @@ app.put('/api/tenants/:id', async (req, res) => {
     if (!full_name || !start_date)
       return res.status(400).json({ error: 'Họ tên và Ngày bắt đầu không được để trống' });
 
-    const oldTenant = await db.prepare('SELECT room_id, start_date FROM tenants WHERE id = ?').get(req.params.id);
+    const oldTenant = await db.prepare('SELECT room_id, start_date, handover_electricity FROM tenants WHERE id = ?').get(req.params.id);
     if (!oldTenant) return res.status(404).json({ error: 'Không tìm thấy người thuê' });
 
     const elecVal = handover_electricity !== undefined && handover_electricity !== null && handover_electricity !== '' ? parseFloat(handover_electricity) : null;
@@ -485,8 +512,10 @@ app.put('/api/tenants/:id', async (req, res) => {
         'UPDATE tenants SET full_name = ?, phone = ?, cccd = ?, start_date = ?, end_date = ?, notes = ?, handover_electricity = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
       ).run(full_name, phone, cccd, start_date, end_date, notes, elecVal, req.params.id);
 
-      // Đồng bộ sang số điện cũ của kỳ ghi điện đầu tiên
-      await syncHandoverToElectricityReading(oldTenant.room_id, elecVal, start_date || oldTenant.start_date);
+      // Đồng bộ sang số điện cũ của kỳ ghi điện đầu tiên (chỉ khi số bàn giao thực sự thay đổi)
+      if (elecVal !== (parseFloat(oldTenant.handover_electricity) || 0)) {
+        await syncHandoverToElectricityReading(oldTenant.room_id, elecVal, start_date || oldTenant.start_date);
+      }
     } else {
       info = await db.prepare(
         'UPDATE tenants SET full_name = ?, phone = ?, cccd = ?, start_date = ?, end_date = ?, notes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
@@ -535,44 +564,11 @@ app.delete('/api/tenants/:id', async (req, res) => {
 // ==========================================
 app.get('/api/electricity/last-reading/:roomId', async (req, res) => {
   try {
-    const roomId = req.params.roomId;
-    // Lấy thông tin người thuê mới nhất
-    const latestTenant = await db.prepare(
-      'SELECT id, start_date, handover_electricity FROM tenants WHERE room_id = ? ORDER BY id DESC LIMIT 1'
-    ).get(roomId);
-
-    // Lấy chỉ số điện mới nhất đã lưu
-    const last = await db.prepare(
-      'SELECT new_reading, year, month FROM electricity_readings WHERE room_id = ? ORDER BY year DESC, month DESC LIMIT 1'
-    ).get(roomId);
-
-    if (latestTenant && latestTenant.handover_electricity > 0) {
-      let tenantStartYM = 0;
-      if (latestTenant.start_date) {
-        const d = new Date(latestTenant.start_date);
-        if (!isNaN(d.getTime())) {
-          tenantStartYM = d.getFullYear() * 100 + (d.getMonth() + 1);
-        }
-      }
-      const lastReadingYM = last ? (last.year * 100 + last.month) : 0;
-
-      // Nếu chưa có lịch sử số điện hoặc lần nhập số điện gần nhất là trước khi người thuê này vào phòng:
-      if (!last || (tenantStartYM > 0 && lastReadingYM < tenantStartYM)) {
-        return res.json({
-          lastReading: latestTenant.handover_electricity,
-          source: 'handover'
-        });
-      }
-    }
-
-    if (last) {
-      return res.json({ lastReading: last.new_reading, source: 'history' });
-    }
-
-    res.json({
-      lastReading: (latestTenant && latestTenant.handover_electricity) ? latestTenant.handover_electricity : 0,
-      source: (latestTenant && latestTenant.handover_electricity) ? 'handover' : 'none'
-    });
+    const now = new Date();
+    const year = req.query.year || now.getFullYear();
+    const month = req.query.month || now.getMonth() + 1;
+    const { value, source } = await getOldReading(db, req.params.roomId, year, month);
+    res.json({ lastReading: value, source });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -651,8 +647,6 @@ app.get('/api/electricity/bulk-data', async (req, res) => {
         GROUP BY room_id
       ) latest ON e.room_id = latest.room_id AND (e.year * 100 + e.month) = latest.max_ym
     `).all(y, y, m);
-    const lastMap = {};
-    lastReadings.forEach(r => { lastMap[r.room_id] = r.new_reading; });
 
     // Lấy handover_electricity và start_date của người thuê mới nhất của mỗi phòng
     const handoverList = await db.prepare(`
@@ -662,42 +656,18 @@ app.get('/api/electricity/bulk-data', async (req, res) => {
         SELECT room_id, MAX(id) as max_id FROM tenants GROUP BY room_id
       ) lt ON t.id = lt.max_id
     `).all();
-    const handoverMap = {};
-    handoverList.forEach(h => {
-      let startYM = 0;
-      if (h.start_date) {
-        const d = new Date(h.start_date);
-        if (!isNaN(d.getTime())) {
-          startYM = d.getFullYear() * 100 + (d.getMonth() + 1);
-        }
-      }
-      handoverMap[h.room_id] = {
-        handover_electricity: h.handover_electricity !== null && h.handover_electricity !== undefined ? parseFloat(h.handover_electricity) : 0,
-        startYM
-      };
-    });
+    const tenantMap = {};
+    handoverList.forEach(h => { tenantMap[h.room_id] = h; });
 
     // Combine
     const result = rooms.map(room => {
-      const priorReading = lastReadings.find(lr => lr.room_id === room.id);
-      const tenantHandover = handoverMap[room.id] || { handover_electricity: 0, startYM: 0 };
-      const handoverElec = tenantHandover.handover_electricity;
-
-      let lastReading = 0;
-      let isHandover = false;
-
-      const priorReadingYM = priorReading ? (priorReading.year * 100 + priorReading.month) : 0;
-
-      // Nếu có số điện bàn giao và (chưa có lần ghi điện nào trước đó, hoặc lần ghi trước là trước tháng khách vào phòng):
-      if (handoverElec > 0 && (!priorReading || (tenantHandover.startYM > 0 && priorReadingYM < tenantHandover.startYM))) {
-        lastReading = handoverElec;
-        isHandover = true;
-      } else if (priorReading) {
-        lastReading = priorReading.new_reading;
-      } else if (handoverElec > 0) {
-        lastReading = handoverElec;
-        isHandover = true;
-      }
+      const tenant = tenantMap[room.id];
+      const { value: lastReading, source } = pickOldReading({
+        year: y,
+        month: m,
+        prior: lastReadings.find(lr => lr.room_id === room.id),
+        tenant
+      });
 
       return {
         id: room.id,
@@ -707,8 +677,8 @@ app.get('/api/electricity/bulk-data', async (req, res) => {
         tenant_count: room.tenant_count,
         billing_day: room.billing_day || 30,
         last_reading: lastReading,
-        handover_electricity: handoverElec,
-        is_handover: isHandover,
+        handover_electricity: tenant ? parseFloat(tenant.handover_electricity) || 0 : 0,
+        is_handover: source === 'handover',
         current: currentMap[room.id] || null
       };
     });
@@ -1233,9 +1203,9 @@ function formatVND(amount) {
 }
 
 const DEFAULT_EMAIL_SENDER = process.env.EMAIL_SENDER || 'nhatroliso@gmail.com';
-const DEFAULT_EMAIL_PASS = process.env.EMAIL_PASS || 'cxma vytw meqc bitp';
+const DEFAULT_EMAIL_PASS = process.env.EMAIL_PASS || ''; // chỉ cần khi gửi qua SMTP, Webhook không dùng
 const DEFAULT_EMAIL_RECEIVER = process.env.EMAIL_RECEIVER || 'tunghb2007@gmail.com, duonghb2007@gmail.com, ahsinhhoc@gmail.com';
-const DEFAULT_EMAIL_WEBHOOK_URL = process.env.EMAIL_WEBHOOK_URL || 'https://script.google.com/macros/s/AKfycbxoOaREN1W46IHKhbfb8uyCybAaLpaGqpkL8F_0uUMcgHord_19dsh4MchPj7h_hpQSCA/exec';
+const DEFAULT_EMAIL_WEBHOOK_URL = process.env.EMAIL_WEBHOOK_URL || ''; // link bí mật: ai có link đều gửi được email
 
 function parseEmailRecipients(receiverInput) {
   if (!receiverInput) return [];
@@ -1285,19 +1255,23 @@ async function sendEmailViaWebhook(targetUrl, payload) {
 
     return json;
   } catch (err) {
-    throw new Error(`Lỗi kết nối Webhook (${targetUrl}): ${err.message}`);
+    throw new Error(`Lỗi kết nối Webhook: ${err.message}`);
   }
 }
 
 async function sendEmailWithTransporter(sender, pass, mailOptions, webhookUrl = null) {
   const user = (sender || DEFAULT_EMAIL_SENDER).trim();
   const rawPass = (pass || DEFAULT_EMAIL_PASS).replace(/\s+/g, '');
-  const targetWebhook = (webhookUrl && webhookUrl.trim()) || process.env.EMAIL_WEBHOOK_URL || DEFAULT_EMAIL_WEBHOOK_URL;
+  const targetWebhook = (webhookUrl && webhookUrl.trim()) || DEFAULT_EMAIL_WEBHOOK_URL;
+
+  if (!targetWebhook && !rawPass) {
+    throw new Error('Chưa cấu hình gửi email: hãy đặt biến môi trường EMAIL_WEBHOOK_URL trên Render.');
+  }
 
   // 1. Ưu tiên gửi qua HTTPS Webhook (Google Apps Script Web App / Webhook Relay) trên cổng 443
   if (targetWebhook && targetWebhook.trim()) {
     try {
-      console.log(`[Email] Đang gửi qua Webhook HTTPS (Cổng 443): ${targetWebhook.trim()}`);
+      console.log(`[Email] Đang gửi qua Webhook HTTPS (Cổng 443)`);
       const result = await sendEmailViaWebhook(targetWebhook.trim(), {
         to: mailOptions.to,
         subject: mailOptions.subject,
@@ -1309,6 +1283,7 @@ async function sendEmailWithTransporter(sender, pass, mailOptions, webhookUrl = 
       console.log(`[Email] Gửi qua Webhook thành công!`);
       return result;
     } catch (whErr) {
+      if (!rawPass) throw whErr;
       console.warn(`[Webhook Warning] Gửi qua Webhook thất bại, thử chuyển sang SMTP:`, whErr.message);
     }
   }
@@ -1781,8 +1756,8 @@ async function sendDailyReportEmail(force = false, customReceiver = null) {
   const recipientList = parseEmailRecipients(rawReceiver);
   const receiver = recipientList.length > 0 ? recipientList.join(', ') : (sender ? sender.trim() : DEFAULT_EMAIL_RECEIVER);
 
-  if (!sender || !pass) {
-    return { error: 'Chưa cấu hình Email người gửi hoặc Mật khẩu ứng dụng (App Password)!' };
+  if (!sender) {
+    return { error: 'Chưa cấu hình Email người gửi!' };
   }
 
   const vnDate = getVietnamDate();
@@ -1848,8 +1823,8 @@ app.post('/api/settings/test-email', async (req, res) => {
       await upsertSetting('email_receiver', recipientList.length > 0 ? recipientList.join(', ') : reqReceiver.trim());
     }
 
-    if (!sender || !pass) {
-      return res.status(400).json({ error: 'Chưa cấu hình Email người gửi hoặc Mật khẩu ứng dụng (App Password)!' });
+    if (!sender) {
+      return res.status(400).json({ error: 'Chưa cấu hình Email người gửi!' });
     }
 
     const testHtml = `
@@ -1973,20 +1948,12 @@ app.get('/api/invoice', async (req, res) => {
       'SELECT full_name, phone FROM tenants WHERE room_id = ? ORDER BY id ASC'
     ).all(room_id);
 
-    const elec = await db.prepare(
-      'SELECT * FROM electricity_readings WHERE room_id = ? AND year = ? AND month = ?'
-    ).get(room_id, parseInt(year), parseInt(month));
+    // Bản ghi điện của tháng này + chỉ số cũ đúng cho hóa đơn
+    const { saved: elec, value: oldElecReading, tenant: latestTenantWithElec } = await getOldReading(db, room_id, year, month);
 
     const payment = await db.prepare(
       'SELECT * FROM rent_payments WHERE room_id = ? AND year = ? AND month = ?'
     ).get(room_id, parseInt(year), parseInt(month));
-
-    // Lấy chỉ số tháng trước
-    const prevMonth = parseInt(month) === 1 ? 12 : parseInt(month) - 1;
-    const prevYear = parseInt(month) === 1 ? parseInt(year) - 1 : parseInt(year);
-    const prevElec = await db.prepare(
-      'SELECT new_reading FROM electricity_readings WHERE room_id = ? AND year = ? AND month = ?'
-    ).get(room_id, prevYear, prevMonth);
 
     const settingsList = await db.prepare('SELECT * FROM settings').all();
     const settings = {};
@@ -2068,19 +2035,11 @@ app.get('/api/invoice', async (req, res) => {
     const depositAmount = room.deposit || 0;
     const totalAmount = rentAmount + elecAmount + waterAmount + trashAmount + residenceAmount;
 
-    // Lấy chỉ số điện mới nhất và số điện bàn giao của phòng
-    const latestElec = await db.prepare(
-      'SELECT new_reading, year, month FROM electricity_readings WHERE room_id = ? ORDER BY year DESC, month DESC LIMIT 1'
-    ).get(room_id);
-
-    const latestTenantWithElec = await db.prepare(
-      'SELECT handover_electricity, start_date FROM tenants WHERE room_id = ? ORDER BY id DESC LIMIT 1'
-    ).get(room_id);
+    // Số điện bàn giao của khách hiện tại
     const handoverElectricity = latestTenantWithElec && latestTenantWithElec.handover_electricity ? parseFloat(latestTenantWithElec.handover_electricity) : 0;
 
     let isWithin15Days = false;
     let daysSinceMoveIn = null;
-    let tenantStartYM = 0;
     if (latestTenantWithElec && latestTenantWithElec.start_date) {
       let startYear, startMonth, startDay;
       if (typeof latestTenantWithElec.start_date === 'string') {
@@ -2100,7 +2059,6 @@ app.get('/api/invoice', async (req, res) => {
         }
       }
       if (startYear !== undefined && !isNaN(startYear)) {
-        tenantStartYM = startYear * 100 + (startMonth + 1);
         const today = new Date();
         const startMidnight = new Date(startYear, startMonth, startDay).getTime();
         const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
@@ -2111,32 +2069,12 @@ app.get('/api/invoice', async (req, res) => {
         }
       }
     }
-    const currentInvoiceYM = parseInt(year) * 100 + parseInt(month);
-
-    let effectivePrevElecReading = null;
-    if (handoverElectricity > 0 && tenantStartYM > 0 && currentInvoiceYM === tenantStartYM) {
-      effectivePrevElecReading = handoverElectricity;
-    } else if (prevElec) {
-      effectivePrevElecReading = prevElec.new_reading;
-    } else if (handoverElectricity > 0) {
-      effectivePrevElecReading = handoverElectricity;
-    }
-
-    let effectiveCurrentElecIndex = handoverElectricity;
-    if (latestElec) {
-      const latestElecYM = latestElec.year * 100 + latestElec.month;
-      if (tenantStartYM > 0 && latestElecYM < tenantStartYM && handoverElectricity > 0) {
-        effectiveCurrentElecIndex = handoverElectricity;
-      } else {
-        effectiveCurrentElecIndex = latestElec.new_reading;
-      }
-    }
 
     res.json({
       room,
       tenants,
       electricity: elec || null,
-      prevElecReading: effectivePrevElecReading,
+      prevElecReading: oldElecReading,
       handoverElectricity,
       isWithin15Days,
       daysSinceMoveIn,
@@ -2162,7 +2100,7 @@ app.get('/api/invoice', async (req, res) => {
         handoverElectricity,
         isWithin15Days,
         daysSinceMoveIn,
-        currentElecIndex: effectiveCurrentElecIndex
+        currentElecIndex: elec ? elec.new_reading : oldElecReading
       }
     });
   } catch (err) {

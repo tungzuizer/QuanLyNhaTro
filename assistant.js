@@ -1,3 +1,5 @@
+const { getOldReading } = require('./electricity');
+
 let dbRef = null;
 
 function setDb(db) {
@@ -49,12 +51,7 @@ async function handleElectricInput(readings) {
         continue;
       }
 
-      const prevMonth = month === 1 ? 12 : month - 1;
-      const prevYear = month === 1 ? year - 1 : year;
-      const prevReading = await dbRef.prepare(
-        "SELECT new_reading FROM electricity_readings WHERE room_id = ? AND year = ? AND month = ? ORDER BY created_at DESC LIMIT 1"
-      ).get(room.id, prevYear, prevMonth);
-      const oldReading = prevReading ? prevReading.new_reading : 0;
+      const { value: oldReading, saved: existing } = await getOldReading(dbRef, room.id, year, month);
 
       if (newReading < oldReading) {
         results.push({ roomCode, status: '⚠️', msg: `Chỉ số mới (${newReading}) < chỉ số cũ (${oldReading})` });
@@ -65,10 +62,6 @@ async function handleElectricInput(readings) {
       const priceRow = await dbRef.prepare("SELECT value FROM settings WHERE key = 'electricity_price'").get();
       const price = parseFloat(priceRow?.value) || 3500;
       const cost = consumption * price;
-
-      const existing = await dbRef.prepare(
-        "SELECT id FROM electricity_readings WHERE room_id = ? AND year = ? AND month = ?"
-      ).get(room.id, year, month);
 
       if (existing) {
         await dbRef.prepare(

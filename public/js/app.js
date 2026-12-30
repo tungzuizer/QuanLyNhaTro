@@ -18,31 +18,62 @@ document.addEventListener('DOMContentLoaded', () => {
 // ==========================================
 // XÁC THỰC MẬT KHẨU
 // ==========================================
-function checkAuthentication() {
+async function checkAuthentication() {
   const overlay = document.getElementById('login-overlay');
   const form = document.getElementById('login-form');
   const passwordInput = document.getElementById('login-password');
   const errorMsg = document.getElementById('login-error');
 
-  const isAuthenticated = localStorage.getItem('isAuthenticated');
-  if (isAuthenticated === 'true') {
-    overlay.style.display = 'none';
-    initApp();
-  } else {
-    overlay.style.display = 'flex';
-    form.addEventListener('submit', (e) => {
-      e.preventDefault();
-      if (passwordInput.value === 'tungduong12') {
-        localStorage.setItem('isAuthenticated', 'true');
-        overlay.style.display = 'none';
-        initApp();
-      } else {
-        errorMsg.style.display = 'block';
-        passwordInput.value = '';
-        passwordInput.focus();
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errorMsg.style.display = 'none';
+    try {
+      const res = await fetch(`${API_BASE}/api/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: passwordInput.value })
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `Lỗi hệ thống (${res.status})`);
       }
-    });
+    } catch (err) {
+      errorMsg.textContent = err instanceof TypeError ? 'Không kết nối được tới máy chủ!' : err.message;
+      errorMsg.style.display = 'block';
+      passwordInput.value = '';
+      passwordInput.focus();
+      return;
+    }
+    passwordInput.value = '';
+    localStorage.setItem('isAuthenticated', 'true');
+    overlay.style.display = 'none';
+    startAppOnce();
+  });
+
+  // Cờ này chỉ để khỏi nháy màn hình đăng nhập; quyền truy cập do cookie phiên ở server quyết định
+  if (localStorage.getItem('isAuthenticated') !== 'true') {
+    showLogin();
+    return;
   }
+  const session = await fetch(`${API_BASE}/api/session`).catch(() => null);
+  if (session && session.status === 401) {
+    showLogin();
+  } else {
+    startAppOnce();
+  }
+}
+
+function showLogin() {
+  localStorage.removeItem('isAuthenticated');
+  document.getElementById('login-overlay').style.display = 'flex';
+}
+
+// Đăng nhập lại khi phiên hết hạn giữa chừng thì không khởi tạo app lần hai
+let appStarted = false;
+function startAppOnce() {
+  if (appStarted) return;
+  appStarted = true;
+  initApp();
 }
 
 // ==========================================
@@ -366,6 +397,13 @@ function registerEventListeners() {
     }
   });
 
+  // Đổi tháng/năm -> tải lại chỉ số cũ đúng của tháng đó
+  ['elec-month', 'elec-year'].forEach(id => {
+    document.getElementById(id).addEventListener('change', () => {
+      if (elecRoomSelect.value) loadElectricityReadingForRoom(elecRoomSelect.value);
+    });
+  });
+
   // Sự kiện nhập số điện cũ/mới tự động tính toán
   const elecOld = document.getElementById('elec-old');
   const elecNew = document.getElementById('elec-new');
@@ -510,6 +548,7 @@ async function fetchAPI(endpoint, options = {}) {
       },
       ...options
     });
+    if (res.status === 401) showLogin();
 
     const data = await res.json();
     if (!res.ok) {
@@ -1177,8 +1216,14 @@ async function loadRoomsDropdown() {
 
 async function loadElectricityReadingForRoom(roomId) {
   try {
-    // 1. Lấy chỉ số mới nhất (để tự điền chỉ số cũ)
-    const readingData = await fetchAPI(`/api/electricity/last-reading/${roomId}`);
+    // 1. Lấy chỉ số cũ của tháng đang chọn
+    const month = document.getElementById('elec-month').value;
+    const year = document.getElementById('elec-year').value;
+    const readingData = await fetchAPI(`/api/electricity/last-reading/${roomId}?year=${year}&month=${month}`);
+    // Đã chuyển sang phòng/tháng khác trong lúc chờ -> bỏ kết quả cũ
+    if (document.getElementById('elec-room-select').value !== String(roomId)
+      || document.getElementById('elec-month').value !== month
+      || document.getElementById('elec-year').value !== year) return;
     document.getElementById('elec-old').value = readingData.lastReading;
     document.getElementById('elec-new').value = ''; // Reset chỉ số mới
     document.getElementById('elec-calc-summary').style.display = 'none';
@@ -1758,6 +1803,8 @@ async function loadBulkData() {
 
   try {
     const data = await fetchAPI(`/api/electricity/bulk-data?year=${year}&month=${month}`);
+    // Đã chuyển sang tháng khác trong lúc chờ -> bỏ kết quả cũ
+    if (document.getElementById('bulk-month').value !== month || document.getElementById('bulk-year').value !== year) return;
     bulkRoomsData = data;
     renderBulkTable(data, month, year);
     updateBulkSummary();
@@ -2312,8 +2359,17 @@ async function saveBulkReadings() {
 // ==========================================
 
 let invoiceTabInited = false;
+let invInitRunning = null;
 
-async function initInvoiceTab() {
+// switchTab và openInvoiceForRoom cùng gọi hàm này -> dùng chung một lần khởi tạo, tránh hai lần tải đè nhau
+function initInvoiceTab() {
+  if (!invInitRunning) {
+    invInitRunning = setupInvoiceTab().finally(() => { invInitRunning = null; });
+  }
+  return invInitRunning;
+}
+
+async function setupInvoiceTab() {
   // Init date dropdowns once
   if (!invoiceTabInited) {
     const mSelect = document.getElementById('inv-month');
@@ -2416,7 +2472,7 @@ async function initInvoiceTab() {
 
   // Tự điền ngày và số điện mặc định lần đầu
   autoFillInvoiceDates(false);
-  fetchInvoiceElectricityDefault();
+  fetchInvoiceElectricityDefault(false);
 }
 
 // Tự động điền ngày theo kỳ thu tiền phòng (Đợt 15 hoặc Đợt 30)
@@ -2454,15 +2510,31 @@ function autoFillInvoiceDates(forceUpdate = false) {
   }
 }
 
-async function fetchInvoiceElectricityDefault() {
+// Lần tải số điện gần nhất: "Xem trước" phải chờ nó xong, kết quả của lần tải cũ hơn bị bỏ qua
+let invElecLoad = Promise.resolve();
+let invElecSeq = 0;
+
+// detectType: tự chọn hóa đơn cọc / tiền trọ theo ngày khách vào (chỉ khi đổi phòng/tháng)
+function fetchInvoiceElectricityDefault(detectType = true) {
+  invElecLoad = loadInvoiceElectricityDefault(++invElecSeq, detectType);
+  return invElecLoad;
+}
+
+async function loadInvoiceElectricityDefault(seq, detectType) {
   const roomId = document.getElementById('inv-room-select').value;
   const month = document.getElementById('inv-month').value;
   const year = document.getElementById('inv-year').value;
 
   const oldInput = document.getElementById('inv-elec-old');
   const newInput = document.getElementById('inv-elec-new');
+  const depHandoverInput = document.getElementById('inv-deposit-handover-elec');
 
   if (!oldInput || !newInput) return;
+
+  // Xóa ngay số của phòng/tháng trước để không bị dính sang phòng đang chọn
+  oldInput.value = '';
+  newInput.value = '';
+  if (depHandoverInput) depHandoverInput.value = '';
 
   // Reset override fields khi đổi phòng/tháng
   const overrideFields = document.getElementById('inv-override-fields');
@@ -2472,48 +2544,29 @@ async function fetchInvoiceElectricityDefault() {
     if (el) { el.value = ''; el.disabled = true; }
   });
 
-  if (!roomId || !month || !year) {
-    oldInput.value = '';
-    newInput.value = '';
-    return;
-  }
+  if (!roomId || !month || !year) return;
 
   try {
     const data = await fetchAPI(`/api/invoice?room_id=${roomId}&year=${year}&month=${month}`);
+    if (seq !== invElecSeq) return; // người dùng đã chọn phòng/tháng khác
+
+    if (depHandoverInput) depHandoverInput.value = data.handoverElectricity || 0;
 
     // Tự động nhận diện nếu khách mới vào ở trong 15 ngày đầu -> Chọn Hóa đơn tiền cọc
     const typeSelect = document.getElementById('inv-type-select');
-    if (data.isWithin15Days) {
-      if (typeSelect) {
-        typeSelect.value = 'deposit';
-        toggleInvoiceType();
-      }
-      const depAmtInput = document.getElementById('inv-deposit-amount');
-      if (depAmtInput) {
-        depAmtInput.value = (data.room && data.room.deposit) ? data.room.deposit : 0;
-      }
-      const depHandoverInput = document.getElementById('inv-deposit-handover-elec');
-      if (depHandoverInput) {
-        depHandoverInput.value = (data.handoverElectricity !== undefined && data.handoverElectricity !== null)
-          ? data.handoverElectricity
-          : (data.summary?.handoverElectricity || 0);
-      }
-    } else {
-      if (typeSelect && typeSelect.value === 'deposit') {
-        typeSelect.value = 'rent';
+    if (detectType && typeSelect) {
+      if (data.isWithin15Days || typeSelect.value === 'deposit') {
+        typeSelect.value = data.isWithin15Days ? 'deposit' : 'rent';
         toggleInvoiceType();
       }
     }
 
-    // Chỉ số cũ: Lấy từ prevElecReading (số mới của tháng trước), nếu không có thì lấy electricity.old_reading, nếu không có nữa thì lấy 0
-    let oldVal = 0;
-    if (data.prevElecReading !== null && data.prevElecReading !== undefined) {
-      oldVal = data.prevElecReading;
-    } else if (data.electricity && data.electricity.old_reading !== null && data.electricity.old_reading !== undefined) {
-      oldVal = data.electricity.old_reading;
-    } else if (data.summary && data.summary.currentElecIndex !== null && data.summary.currentElecIndex !== undefined) {
-      oldVal = data.summary.currentElecIndex;
-    }
+    // Tiền cọc: lấy theo phòng vừa chọn; giữ nguyên số đang nhập nếu vẫn là phòng cũ
+    const depAmtInput = document.getElementById('inv-deposit-amount');
+    if (depAmtInput && (detectType || depAmtInput.value === '')) depAmtInput.value = data.room.deposit || 0;
+
+    // Chỉ số cũ: server đã chọn đúng (số đã lưu của tháng này > số bàn giao kỳ đầu > số mới gần nhất trước đó)
+    const oldVal = data.prevElecReading || 0;
     oldInput.value = oldVal;
 
     // Chỉ số mới: Lấy từ electricity.new_reading (nếu tháng này đã nhập điện), nếu chưa nhập thì bằng chỉ số cũ
@@ -2555,10 +2608,7 @@ function formatInvoiceDate(dateStr) {
 }
 
 async function generateInvoicePreview() {
-  const roomId = document.getElementById('inv-room-select').value;
-  const invType = document.getElementById('inv-type-select')?.value || 'rent';
-
-  if (!roomId) {
+  if (!document.getElementById('inv-room-select').value) {
     showToast('Vui lòng chọn phòng trước', 'error');
     return;
   }
@@ -2568,25 +2618,20 @@ async function generateInvoicePreview() {
   btn.disabled = true;
 
   try {
+    // Chờ số điện của phòng/tháng đang chọn tải xong rồi mới đọc form
+    await invElecLoad;
+    const roomId = document.getElementById('inv-room-select').value;
+    const invType = document.getElementById('inv-type-select')?.value || 'rent';
+
     if (invType === 'deposit') {
-      const data = await fetchAPI(`/api/invoice?room_id=${roomId}&year=${new Date().getFullYear()}&month=${new Date().getMonth() + 1}`);
-      const depositAmount = parseFloat(document.getElementById('inv-deposit-amount')?.value) || data.room.deposit || 0;
+      const depositInput = parseFloat(document.getElementById('inv-deposit-amount')?.value);
       const depositNote = document.getElementById('inv-deposit-note')?.value?.trim() || '';
-      const handoverElecInput = document.getElementById('inv-deposit-handover-elec');
-      const handoverElec = handoverElecInput && handoverElecInput.value !== ''
-        ? parseFloat(handoverElecInput.value)
-        : (data.handoverElectricity !== undefined ? data.handoverElectricity : (data.summary?.handoverElectricity || 0));
+      const handoverInput = parseFloat(document.getElementById('inv-deposit-handover-elec')?.value);
 
-      if (handoverElecInput && (handoverElecInput.value === '' || handoverElecInput.value === '0')) {
-        handoverElecInput.value = handoverElec;
-      }
-
-      if (handoverElec !== undefined && handoverElec !== null && !isNaN(handoverElec)) {
-        fetchAPI(`/api/rooms/${roomId}/handover-electricity`, {
-          method: 'PUT',
-          body: JSON.stringify({ handover_electricity: handoverElec })
-        }).catch(err => console.error('Lỗi khi lưu số điện bàn giao:', err));
-      }
+      // Xem trước chỉ đọc dữ liệu. Số bàn giao được lưu khi người dùng sửa ô nhập (sự kiện change).
+      const data = await fetchAPI(`/api/invoice?room_id=${roomId}&year=${new Date().getFullYear()}&month=${new Date().getMonth() + 1}`);
+      const depositAmount = depositInput || data.room.deposit || 0;
+      const handoverElec = isNaN(handoverInput) ? (data.handoverElectricity || 0) : handoverInput;
 
       const titleEl = document.querySelector('.inv-title-box h1');
       if (titleEl) titleEl.textContent = 'HÓA ĐƠN TIỀN CỌC';
@@ -2747,7 +2792,7 @@ function renderInvoiceDocument(data, note, options = {}) {
     hasElecInfo = true;
   }
 
-  const consumption = Math.max(0, newReading - oldReading);
+  const consumption = Math.round(Math.max(0, newReading - oldReading) * 100) / 100;
   calculatedElecAmount = consumption * elecUnitPrice;
 
   // Row: Tiền điện
@@ -2839,21 +2884,11 @@ function renderInvoiceDocument(data, note, options = {}) {
   }
 
   // Bank info
-  const bankBox = document.getElementById('inv-bank-details');
-  const bName = settings.bank_name;
-  const bAccount = settings.bank_account;
-  const bOwner = settings.bank_owner;
-
-  if (bName || bAccount || bOwner) {
-    bankBox.innerHTML = `
-      ${bName ? `<div class="inv-bank-row"><span>Ngân hàng</span><strong>${bName}</strong></div>` : ''}
-      ${bOwner ? `<div class="inv-bank-row"><span>Chủ TK</span><strong>${bOwner}</strong></div>` : ''}
-      ${bAccount ? `<div class="inv-bank-account-highlight">${bAccount}</div>` : ''}
-    `;
-    document.getElementById('inv-bank-info-box').style.display = 'block';
-  } else {
-    document.getElementById('inv-bank-info-box').style.display = 'none';
-  }
+  renderInvoiceBankBox(
+    { name: settings.bank_name, account: settings.bank_account, owner: settings.bank_owner },
+    // Đã thu tiền thì không hiện QR nữa để khách khỏi chuyển hai lần
+    payment && payment.is_paid ? null : { amount: grandTotal, info: `${room.room_code} tien tro T${summary.month} ${summary.year}` }
+  );
 
   // Note
   const noteDisplay = document.getElementById('inv-note-display');
@@ -2890,6 +2925,42 @@ function renderInvoiceDocument(data, note, options = {}) {
   }
 }
 
+// Khung "Thông tin chuyển khoản" + mã VietQR có sẵn số tiền. transfer = null thì không hiện QR
+function renderInvoiceBankBox(bank, transfer) {
+  const box = document.getElementById('inv-bank-info-box');
+  const qrBox = document.getElementById('inv-bank-qr');
+  qrBox.innerHTML = '';
+
+  if (!bank.name && !bank.account && !bank.owner) {
+    box.style.display = 'none';
+    return;
+  }
+
+  document.getElementById('inv-bank-details').innerHTML = `
+    ${bank.name ? `<div class="inv-bank-row"><span>Ngân hàng</span><strong>${bank.name}</strong></div>` : ''}
+    ${bank.owner ? `<div class="inv-bank-row"><span>Chủ TK</span><strong>${bank.owner}</strong></div>` : ''}
+    ${bank.account ? `<div class="inv-bank-account-highlight">${bank.account}</div>` : ''}
+  `;
+  box.style.display = 'block';
+
+  if (!transfer || !(transfer.amount > 0) || !bank.account) return;
+
+  const qr = buildVietQR({ bankName: bank.name, account: bank.account, amount: transfer.amount, info: transfer.info });
+  if (qr.error || typeof qrcode === 'undefined') {
+    showToast(`Chưa tạo được mã QR: ${qr.error || 'không tải được thư viện QR'}. Kiểm tra lại thông tin ngân hàng trong Cài đặt.`, 'error');
+    return;
+  }
+
+  const code = qrcode(0, 'M');
+  code.addData(qr.payload);
+  code.make();
+  qrBox.innerHTML = `
+    <img src="${code.createDataURL(6, 24)}" alt="Mã QR chuyển khoản">
+    <div>Quét mã để chuyển <strong>${formatVND(qr.amount)}</strong></div>
+    <div>Nội dung: <strong>${qr.info}</strong></div>
+  `;
+}
+
 function toggleInvoiceType() {
   const type = document.getElementById('inv-type-select').value;
   const isDeposit = type === 'deposit';
@@ -2912,16 +2983,6 @@ function toggleInvoiceType() {
     const defaultNote = currentState.bankSettings?.deposit_default_note || '';
     const noteEl = document.getElementById('inv-deposit-note');
     if (noteEl && !noteEl.value) noteEl.value = defaultNote;
-
-    if (roomId) {
-      fetchAPI(`/api/invoice?room_id=${roomId}&year=${new Date().getFullYear()}&month=${new Date().getMonth() + 1}`)
-        .then(data => {
-          const handoverInput = document.getElementById('inv-deposit-handover-elec');
-          if (handoverInput && (!handoverInput.value || handoverInput.value === '0')) {
-            handoverInput.value = data.handoverElectricity || 0;
-          }
-        }).catch(e => console.error(e));
-    }
   }
 }
 
@@ -2988,21 +3049,13 @@ function renderDepositInvoice(room, tenants, settings, depositAmount, depositNot
   const statusBox = document.getElementById('inv-payment-status-box');
   if (statusBox) statusBox.style.display = 'none';
 
-  const bName = settings.deposit_bank_name || settings.bank_name;
-  const bAccount = settings.deposit_bank_account || settings.bank_account;
-  const bOwner = settings.deposit_bank_owner || settings.bank_owner;
-  const bankBox = document.getElementById('inv-bank-details');
-
-  if (bName || bAccount || bOwner) {
-    bankBox.innerHTML = `
-      ${bName ? `<div class="inv-bank-row"><span>Ngân hàng</span><strong>${bName}</strong></div>` : ''}
-      ${bOwner ? `<div class="inv-bank-row"><span>Chủ TK</span><strong>${bOwner}</strong></div>` : ''}
-      ${bAccount ? `<div class="inv-bank-account-highlight">${bAccount}</div>` : ''}
-    `;
-    document.getElementById('inv-bank-info-box').style.display = 'block';
-  } else {
-    document.getElementById('inv-bank-info-box').style.display = 'none';
-  }
+  // Lấy trọn bộ tài khoản cọc hoặc trọn bộ tài khoản chính, không ghép tên ngân hàng này với số tài khoản kia
+  renderInvoiceBankBox(
+    settings.deposit_bank_account
+      ? { name: settings.deposit_bank_name, account: settings.deposit_bank_account, owner: settings.deposit_bank_owner }
+      : { name: settings.bank_name, account: settings.bank_account, owner: settings.bank_owner },
+    { amount: depositAmount, info: `${room.room_code} tien coc` }
+  );
 
   const noteDisplay = document.getElementById('inv-note-display');
   if (depositNote) {
@@ -3250,16 +3303,20 @@ window.openDepositInvoiceForRoom = async function (roomId, handoverElec) {
   // 2. Khởi tạo tab hóa đơn nếu chưa
   await initInvoiceTab();
 
+  // Chọn phòng TRƯỚC rồi mới tải số liệu, để không dính số của phòng đang chọn trước đó
+  const roomSelect = document.getElementById('inv-room-select');
+  if (roomSelect && roomId) {
+    roomSelect.value = roomId;
+  }
+  const depAmtInput = document.getElementById('inv-deposit-amount');
+  if (depAmtInput) depAmtInput.value = '';
+
   const typeSelect = document.getElementById('inv-type-select');
   if (typeSelect) {
     typeSelect.value = 'deposit';
     toggleInvoiceType();
   }
-
-  const roomSelect = document.getElementById('inv-room-select');
-  if (roomSelect && roomId) {
-    roomSelect.value = roomId;
-  }
+  await fetchInvoiceElectricityDefault(false);
 
   if (handoverElec !== undefined && handoverElec !== null && handoverElec !== '') {
     const handoverInput = document.getElementById('inv-deposit-handover-elec');
@@ -4462,6 +4519,7 @@ function closeOcrCameraModal() {
 
 // Kiểm tra trạng thái máy chủ AI OCR trên điện thoại Samsung (có hỗ trợ probe token chủ động)
 async function checkAiOcrStatus(showToastOnManual = false, probe = true) {
+  if (document.body.classList.contains('ai-off')) return; // AI đang tạm tắt (xem <body> trong index.html)
   const badge = document.getElementById('ai-ocr-status-badge');
   const textEl = document.getElementById('ai-ocr-status-text');
   if (!badge) return;
