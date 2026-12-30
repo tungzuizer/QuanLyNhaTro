@@ -696,73 +696,47 @@
                         <p class="inv-company-sub">Không gian sống tiện nghi & văn minh</p>
                       </div>
                     </div>
-                    <div class="inv-title-box">
-                      <h1>HÓA ĐƠN TIỀN TRỌ</h1>
-                      <p id="inv-period-label">Tháng --/----</p>
-                      <p id="inv-rent-period-display" style="display:none; font-size:12px; color:var(--neutral-gray); margin-top:2px;"></p>
-                    </div>
                   </div>
 
-                  <!-- Room & Tenant Info -->
-                  <div class="inv-info-grid">
-                    <div class="inv-info-block">
-                      <h4><i class="bi bi-box"></i> Thông tin phòng</h4>
-                      <table class="inv-info-table">
-                        <tr>
-                          <td>Phòng</td>
-                          <td><strong id="inv-room-code">--</strong></td>
-                        </tr>
-                        <tr>
-                          <td>Khu</td>
-                          <td id="inv-room-zone">--</td>
-                        </tr>
-                        <tr>
-                          <td>Trạng thái</td>
-                          <td id="inv-room-status">--</td>
-                        </tr>
-                      </table>
-                    </div>
-                    <div class="inv-info-block">
-                      <h4><i class="bi bi-person"></i> Người thuê</h4>
-                      <div id="inv-tenants-list" class="inv-tenants-list"></div>
-                    </div>
+                  <div class="inv-title-box">
+                    <h1>HÓA ĐƠN TIỀN TRỌ</h1>
+                    <p id="inv-period-label">Tháng --/----</p>
                   </div>
 
-                  <!-- Chi tiết khoản thu -->
-                  <div class="inv-charges-section">
-                    <h4><i class="bi bi-clipboard-data"></i> Chi tiết khoản thu</h4>
-                    <table class="inv-charges-table">
-                      <thead>
-                        <tr>
-                          <th>Khoản mục</th>
-                          <th>Chi tiết</th>
-                          <th class="text-right">Số tiền</th>
-                        </tr>
-                      </thead>
-                      <tbody id="inv-charges-tbody"></tbody>
-                      <tfoot>
-                        <tr class="inv-total-row">
-                          <td colspan="2"><strong><i class="bi bi-cash-stack"></i> TỔNG CỘNG</strong></td>
-                          <td class="text-right"><strong id="inv-grand-total">0đ</strong></td>
-                        </tr>
-                      </tfoot>
-                    </table>
+                  <!-- Phòng & người thuê -->
+                  <div class="inv-party">
+                    <div>
+                      <strong id="inv-room-code" class="inv-party-main">--</strong>
+                      <span id="inv-room-zone" class="inv-party-sub">--</span>
+                    </div>
+                    <div id="inv-tenants-list" class="inv-tenants-list"></div>
                   </div>
+
+                  <!-- Các khoản thu -->
+                  <table class="inv-charges-table">
+                    <tbody id="inv-charges-tbody"></tbody>
+                    <tfoot>
+                      <tr class="inv-total-row">
+                        <td colspan="2"><div>Tổng cộng <strong id="inv-grand-total">0đ</strong></div></td>
+                      </tr>
+                    </tfoot>
+                  </table>
 
                   <!-- Trạng thái thanh toán -->
                   <div id="inv-payment-status-box" class="inv-payment-status"></div>
 
-                  <!-- Thông tin CK + Ghi chú -->
-                  <div class="inv-footer-grid">
-                    <div class="inv-bank-info" id="inv-bank-info-box">
-                      <h4><i class="bi bi-bank"></i> Thông tin chuyển khoản</h4>
-                      <div id="inv-bank-details"></div>
+                  <!-- Chuyển khoản -->
+                  <div class="inv-bank-info" id="inv-bank-info-box">
+                    <h4>Thông tin chuyển khoản</h4>
+                    <div class="inv-bank-body">
                       <div id="inv-bank-qr" class="inv-bank-qr"></div>
+                      <div id="inv-bank-details" class="inv-bank-details"></div>
                     </div>
-                    <div class="inv-note-box" id="inv-note-display" style="display:none;">
-                      <h4><i class="bi bi-journal-text"></i> Ghi chú</h4>
-                      <p id="inv-note-text"></p>
-                    </div>
+                  </div>
+
+                  <div class="inv-note-box" id="inv-note-display" style="display:none;">
+                    <h4>Ghi chú</h4>
+                    <p id="inv-note-text"></p>
                   </div>
 
                   <p class="inv-generated-at">Hóa đơn được tạo lúc: <span id="inv-gen-time"></span></p>

@@ -2700,7 +2700,18 @@ async function generateInvoicePreview() {
     if (titleEl) titleEl.textContent = 'HÓA ĐƠN TIỀN TRỌ';
 
     const data = await fetchAPI(`/api/invoice?room_id=${roomId}&year=${year}&month=${month}&include_residence=${residenceOption}`);
-    renderInvoiceDocument(data, note, { rentFrom, rentTo, elecOld, elecNew, overrideRent, overrideWater, overrideTrash, overrideResidence });
+
+    // Chưa nhập số điện mà vẫn xuất thì cả tổng tiền lẫn mã QR đều thiếu tiền điện -> phải hỏi lại
+    const elecMissing = !data.electricity && (elecNew || 0) <= (elecOld || 0);
+    if (elecMissing && !data.payment?.is_paid) {
+      const proceed = await showConfirm(`${data.room.room_code} chưa nhập số điện tháng ${month}/${year}. Hóa đơn và mã QR sẽ THIẾU tiền điện. Vẫn xuất?`);
+      if (!proceed) {
+        document.getElementById('invoice-preview-container').style.display = 'none';
+        document.getElementById('invoice-empty-state').style.display = '';
+        return;
+      }
+    }
+    renderInvoiceDocument(data, note, { rentFrom, rentTo, elecOld, elecNew, overrideRent, overrideWater, overrideTrash, overrideResidence, elecMissing });
 
     const s = data.summary;
     const overrideFields = document.getElementById('inv-override-fields');
@@ -2733,42 +2744,27 @@ async function generateInvoicePreview() {
 
 function renderInvoiceDocument(data, note, options = {}) {
   const { room, tenants, electricity, payment, settings, summary } = data;
-  const { rentFrom, rentTo, elecOld, elecNew, overrideRent, overrideWater, overrideTrash, overrideResidence } = options;
+  const { rentFrom, rentTo, elecOld, elecNew, overrideRent, overrideWater, overrideTrash, overrideResidence, elecMissing } = options;
 
   // Period label
   document.getElementById('inv-period-label').textContent = `Tháng ${summary.month}/${summary.year}`;
 
-  // Hiển thị kỳ thu tiền phòng dưới tiêu đề hóa đơn (nếu có)
-  const rentPeriodDisplay = document.getElementById('inv-rent-period-display');
-  if (rentFrom || rentTo) {
-    const fromStr = rentFrom ? formatInvoiceDate(rentFrom) : '...';
-    const toStr = rentTo ? formatInvoiceDate(rentTo) : '...';
-    rentPeriodDisplay.innerHTML = `<i class="bi bi-calendar-event"></i> Kỳ thu: ${fromStr} – ${toStr}`;
-    rentPeriodDisplay.style.display = 'block';
-  } else {
-    rentPeriodDisplay.style.display = 'none';
-  }
-
   // Room info
   document.getElementById('inv-room-code').textContent = `Phòng ${room.room_code}`;
   document.getElementById('inv-room-zone').textContent = `Khu ${room.zone}`;
-  const statusMap = { vacant: 'Trống', occupied: 'Đang thuê', maintenance: 'Sửa chữa' };
-  const statusColorMap = { vacant: '#16a34a', occupied: '#f97316', maintenance: '#dc2626' };
-  const statusEl = document.getElementById('inv-room-status');
-  statusEl.innerHTML = `<i class="bi bi-circle-fill" style="color:${statusColorMap[room.status] || '#6b7280'}"></i> ${statusMap[room.status] || room.status}`;
 
   // Tenants
   const tenantsList = document.getElementById('inv-tenants-list');
   tenantsList.innerHTML = '';
   if (tenants.length === 0) {
-    tenantsList.innerHTML = '<span style="color:var(--neutral-gray);font-size:13px">Chưa có người thuê</span>';
+    tenantsList.innerHTML = '<span class="inv-party-sub">Chưa có người thuê</span>';
   } else {
     tenants.forEach(t => {
       const div = document.createElement('div');
       div.className = 'inv-tenant-row';
       div.innerHTML = `
         <span class="inv-tenant-name">${escapeHtml(t.full_name)}</span>
-        ${t.phone ? `<span class="inv-tenant-phone"><i class="bi bi-telephone"></i> ${escapeHtml(t.phone)}</span>` : ''}
+        ${t.phone ? `<span class="inv-tenant-phone">${escapeHtml(t.phone)}</span>` : ''}
       `;
       tenantsList.appendChild(div);
     });
@@ -2787,8 +2783,7 @@ function renderInvoiceDocument(data, note, options = {}) {
       : `Tháng ${summary.month}/${summary.year}`;
     tbody.innerHTML += `
       <tr>
-        <td><i class="bi bi-house"></i> Tiền thuê phòng</td>
-        <td><small>${rentPeriodLabel}</small></td>
+        <td>Tiền thuê phòng<small>${rentPeriodLabel}</small></td>
         <td class="text-right">${formatVND(actualRent)}</td>
       </tr>
     `;
@@ -2826,22 +2821,17 @@ function renderInvoiceDocument(data, note, options = {}) {
   calculatedElecAmount = consumption * elecUnitPrice;
 
   // Row: Tiền điện
-  if (hasElecInfo) {
+  if (hasElecInfo && !elecMissing) {
     tbody.innerHTML += `
       <tr>
-        <td><i class="bi bi-lightning"></i> Tiền điện</td>
-        <td>
-          ${oldReading} → ${newReading} kWh
-          <small>${consumption} kWh × ${formatVND(elecUnitPrice)}/kWh</small>
-        </td>
+        <td>Tiền điện<small>Số cũ <b>${oldReading}</b> → số mới <b>${newReading}</b></small><small>${consumption} kWh × ${formatVND(elecUnitPrice)}</small></td>
         <td class="text-right">${formatVND(calculatedElecAmount)}</td>
       </tr>
     `;
   } else {
     tbody.innerHTML += `
       <tr>
-        <td><i class="bi bi-lightning"></i> Tiền điện</td>
-        <td><small style="color:var(--warning)"><i class="bi bi-exclamation-triangle" style="color:#f59e0b"></i> Chưa nhập chỉ số điện tháng này</small></td>
+        <td>Tiền điện<small class="inv-missing">Chưa nhập chỉ số điện tháng này</small></td>
         <td class="text-right">--</td>
       </tr>
     `;
@@ -2859,8 +2849,7 @@ function renderInvoiceDocument(data, note, options = {}) {
   if (actualWater > 0) {
     tbody.innerHTML += `
       <tr>
-        <td><i class="bi bi-droplet"></i> Tiền nước</td>
-        <td><small>${summary.memberCount || 0} người × ${formatVND(summary.waterPrice || 20000)}/người/tháng</small></td>
+        <td>Tiền nước<small>${summary.memberCount || 0} người × ${formatVND(summary.waterPrice || 20000)}</small></td>
         <td class="text-right">${formatVND(actualWater)}</td>
       </tr>
     `;
@@ -2870,8 +2859,7 @@ function renderInvoiceDocument(data, note, options = {}) {
   if (actualTrash > 0) {
     tbody.innerHTML += `
       <tr>
-        <td><i class="bi bi-trash"></i> Tiền dịch vụ</td>
-        <td><small>${summary.memberCount || 0} người × ${formatVND(summary.trashPrice || 10000)}/người/tháng</small></td>
+        <td>Tiền dịch vụ<small>${summary.memberCount || 0} người × ${formatVND(summary.trashPrice || 10000)}</small></td>
         <td class="text-right">${formatVND(actualTrash)}</td>
       </tr>
     `;
@@ -2881,8 +2869,7 @@ function renderInvoiceDocument(data, note, options = {}) {
   if (actualResidence > 0) {
     tbody.innerHTML += `
       <tr>
-        <td><i class="bi bi-person-badge"></i> Phí tạm trú tạm vắng</td>
-        <td><small>${summary.memberCount || 0} người × ${formatVND(summary.residencePrice || 50000)} (tháng đầu tiên)</small></td>
+        <td>Phí tạm trú tạm vắng<small>${summary.memberCount || 0} người × ${formatVND(summary.residencePrice || 50000)} (tháng đầu tiên)</small></td>
         <td class="text-right">${formatVND(actualResidence)}</td>
       </tr>
     `;
@@ -2892,16 +2879,15 @@ function renderInvoiceDocument(data, note, options = {}) {
   const tfoot = document.querySelector('.inv-charges-table tfoot');
   tfoot.innerHTML = `
     <tr class="inv-total-row">
-      <td colspan="2"><strong><i class="bi bi-cash-stack"></i> TỔNG CỘNG</strong></td>
-      <td class="text-right"><strong id="inv-grand-total">${formatVND(grandTotal)}</strong></td>
+      <td colspan="2"><div>Tổng cộng <strong id="inv-grand-total">${formatVND(grandTotal)}</strong></div></td>
     </tr>
   `;
 
   // Nếu phòng có tiền cọc, hiển thị thông tin cọc đang giữ dưới dòng Tổng cộng (chỉ để khách biết đang cọc bao nhiêu, không tính vào hóa đơn)
   if (room && room.deposit > 0) {
     tfoot.innerHTML += `
-      <tr class="inv-deposit-ref-row" style="font-size: 13px; color: var(--neutral-gray); border-top: 1px dashed var(--border-color);">
-        <td colspan="2"><i class="bi bi-handshake"></i> Tiền cọc đang giữ:</td>
+      <tr class="inv-deposit-ref-row">
+        <td>Tiền cọc đang giữ (không tính vào tổng)</td>
         <td class="text-right"><strong>${formatVND(room.deposit)}</strong></td>
       </tr>
     `;
@@ -2966,11 +2952,17 @@ function renderInvoiceBankBox(bank, transfer) {
     return;
   }
 
-  document.getElementById('inv-bank-details').innerHTML = `
-    ${bank.name ? `<div class="inv-bank-row"><span>Ngân hàng</span><strong>${escapeHtml(bank.name)}</strong></div>` : ''}
-    ${bank.owner ? `<div class="inv-bank-row"><span>Chủ TK</span><strong>${escapeHtml(bank.owner)}</strong></div>` : ''}
-    ${bank.account ? `<div class="inv-bank-account-highlight">${escapeHtml(bank.account)}</div>` : ''}
-  `;
+  const rows = [
+    ['Ngân hàng', bank.name],
+    ['Chủ tài khoản', bank.owner],
+    ['Số tài khoản', bank.account, 'inv-bank-account']
+  ];
+  // Số tiền và nội dung ghi bằng chữ để khách tự gõ được khi không quét mã
+  if (transfer && transfer.amount > 0) {
+    rows.push(['Số tiền', formatVND(Math.round(transfer.amount))], ['Nội dung', transfer.info]);
+  }
+  document.getElementById('inv-bank-details').innerHTML = rows.filter(([, value]) => value).map(([label, value, cls = '']) =>
+    `<div class="inv-bank-row"><span>${label}</span><strong class="${cls}">${escapeHtml(value)}</strong></div>`).join('');
   box.style.display = 'block';
 
   if (!transfer || !(transfer.amount > 0) || !bank.account) return;
@@ -2986,8 +2978,7 @@ function renderInvoiceBankBox(bank, transfer) {
   code.make();
   qrBox.innerHTML = `
     <img src="${code.createDataURL(6, 24)}" alt="Mã QR chuyển khoản">
-    <div>Quét mã để chuyển <strong>${formatVND(qr.amount)}</strong></div>
-    <div>Nội dung: <strong>${qr.info}</strong></div>
+    <div>Quét bằng app ngân hàng</div>
   `;
 }
 
@@ -3021,27 +3012,21 @@ function renderDepositInvoice(room, tenants, settings, depositAmount, depositNot
   titleEl.textContent = 'HÓA ĐƠN TIỀN CỌC';
 
   document.getElementById('inv-period-label').textContent = new Date().toLocaleDateString('vi-VN');
-  const rentPeriodDisplay = document.getElementById('inv-rent-period-display');
-  rentPeriodDisplay.style.display = 'none';
 
   document.getElementById('inv-room-code').textContent = `Phòng ${room.room_code}`;
   document.getElementById('inv-room-zone').textContent = `Khu ${room.zone}`;
-  const statusMap = { vacant: 'Trống', occupied: 'Đang thuê', maintenance: 'Sửa chữa' };
-  const statusColorMap = { vacant: '#16a34a', occupied: '#f97316', maintenance: '#dc2626' };
-  const statusEl = document.getElementById('inv-room-status');
-  statusEl.innerHTML = `<i class="bi bi-circle-fill" style="color:${statusColorMap[room.status] || '#6b7280'}"></i> ${statusMap[room.status] || room.status}`;
 
   const tenantsList = document.getElementById('inv-tenants-list');
   tenantsList.innerHTML = '';
   if (tenants.length === 0) {
-    tenantsList.innerHTML = '<span style="color:var(--neutral-gray);font-size:13px">Chưa có người thuê</span>';
+    tenantsList.innerHTML = '<span class="inv-party-sub">Chưa có người thuê</span>';
   } else {
     tenants.forEach(t => {
       const div = document.createElement('div');
       div.className = 'inv-tenant-row';
       div.innerHTML = `
         <span class="inv-tenant-name">${escapeHtml(t.full_name)}</span>
-        ${t.phone ? `<span class="inv-tenant-phone"><i class="bi bi-telephone"></i> ${escapeHtml(t.phone)}</span>` : ''}
+        ${t.phone ? `<span class="inv-tenant-phone">${escapeHtml(t.phone)}</span>` : ''}
       `;
       tenantsList.appendChild(div);
     });
@@ -3051,9 +3036,8 @@ function renderDepositInvoice(room, tenants, settings, depositAmount, depositNot
   if (handoverElec !== undefined && handoverElec !== null && handoverElec !== '') {
     handoverRow = `
       <tr>
-        <td><i class="bi bi-plug"></i> Số điện khi vào phòng</td>
-        <td><small>Chỉ số công tơ điện ghi nhận lúc nhận phòng</small></td>
-        <td class="text-right" style="font-weight:600; color:var(--primary);">${handoverElec} kWh</td>
+        <td>Số điện khi vào phòng<small>Chỉ số công tơ điện ghi nhận lúc nhận phòng</small></td>
+        <td class="text-right">${handoverElec} kWh</td>
       </tr>
     `;
   }
@@ -3061,8 +3045,7 @@ function renderDepositInvoice(room, tenants, settings, depositAmount, depositNot
   const tbody = document.getElementById('inv-charges-tbody');
   tbody.innerHTML = `
     <tr>
-      <td><i class="bi bi-wallet2"></i> Tiền đặt cọc</td>
-      <td><small>Đặt cọc giữ phòng</small></td>
+      <td>Tiền đặt cọc<small>Đặt cọc giữ phòng</small></td>
       <td class="text-right">${formatVND(depositAmount)}</td>
     </tr>
     ${handoverRow}
@@ -3071,8 +3054,7 @@ function renderDepositInvoice(room, tenants, settings, depositAmount, depositNot
   const tfoot = document.querySelector('.inv-charges-table tfoot');
   tfoot.innerHTML = `
     <tr class="inv-total-row">
-      <td colspan="2"><strong><i class="bi bi-cash-stack"></i> TỔNG CỘNG</strong></td>
-      <td class="text-right"><strong id="inv-grand-total">${formatVND(depositAmount)}</strong></td>
+      <td colspan="2"><div>Tổng cộng <strong id="inv-grand-total">${formatVND(depositAmount)}</strong></div></td>
     </tr>
   `;
 
@@ -3146,6 +3128,9 @@ function copyInvoiceText() {
   });
 }
 
+// Hẹp để chữ vẫn đủ lớn khi khách xem ảnh trên điện thoại (Zalo)
+const INVOICE_IMAGE_WIDTH = 560;
+
 async function downloadInvoiceAsImage() {
   const element = document.getElementById('invoice-document');
   if (!element) return;
@@ -3159,9 +3144,8 @@ async function downloadInvoiceAsImage() {
   clone.style.position = 'fixed';
   clone.style.top = '-9999px';
   clone.style.left = '-9999px';
-  clone.style.width = '750px';
-  clone.style.maxWidth = '750px';
-  clone.style.minWidth = '750px';
+  clone.style.width = `${INVOICE_IMAGE_WIDTH}px`;
+  clone.style.maxWidth = 'none';
   clone.style.boxSizing = 'border-box';
   clone.style.display = 'block';
   clone.style.margin = '0';
@@ -3175,11 +3159,11 @@ async function downloadInvoiceAsImage() {
     await new Promise(resolve => setTimeout(resolve, 150));
 
     const canvas = await html2canvas(clone, {
-      scale: 2, // Tăng chất lượng ảnh lên 2 lần
+      scale: 3,
       useCORS: true,
       logging: false,
       backgroundColor: '#ffffff',
-      windowWidth: 750 // Giả lập cửa sổ rộng 750px để lấy CSS chuẩn
+      windowWidth: 1024 // dùng CSS màn hình rộng, kể cả khi bấm từ điện thoại
     });
 
     // Xóa bản sao ẩn sau khi đã chụp xong
@@ -3222,9 +3206,8 @@ async function shareInvoiceViaZalo() {
   clone.style.position = 'fixed';
   clone.style.top = '-9999px';
   clone.style.left = '-9999px';
-  clone.style.width = '750px';
-  clone.style.maxWidth = '750px';
-  clone.style.minWidth = '750px';
+  clone.style.width = `${INVOICE_IMAGE_WIDTH}px`;
+  clone.style.maxWidth = 'none';
   clone.style.boxSizing = 'border-box';
   clone.style.display = 'block';
   clone.style.margin = '0';
@@ -3235,11 +3218,11 @@ async function shareInvoiceViaZalo() {
     await new Promise(resolve => setTimeout(resolve, 150));
 
     const canvas = await html2canvas(clone, {
-      scale: 2,
+      scale: 3,
       useCORS: true,
       logging: false,
       backgroundColor: '#ffffff',
-      windowWidth: 750
+      windowWidth: 1024 // dùng CSS màn hình rộng, kể cả khi bấm từ điện thoại
     });
     document.body.removeChild(clone);
 
@@ -3394,7 +3377,7 @@ window.toggleInvoicePayment = async function () {
     await generateInvoicePreview();
 
     // Đồng bộ lại bảng thu tiền và thông báo
-    if (typeof loadPaymentsData === 'function') loadPaymentsData();
+    if (document.getElementById('pay-year-select').value) loadPaymentsData(); // chưa mở tab Thu tiền thì chưa có gì để tải lại
     if (typeof loadNotifications === 'function') loadNotifications();
   } catch (err) {
     console.error(err);
